@@ -1,0 +1,51 @@
+export const TILE = 2;
+export const TICK = 1 / 60;
+
+export type District = 'lantern' | 'underbank';
+export type ChargeSource = District | 'clean';
+export type Faction = 'charter' | 'underbank' | 'hush';
+export type EnemyKind = 'tender' | 'warden' | 'sapper' | 'stoker';
+export type Difficulty = 'story' | 'standard' | 'hard';
+export type Route = 'charter' | 'underbank';
+export type Allocation = 'lantern' | 'underbank' | 'split';
+export type UpgradeId = 'coil' | 'hook' | 'bellows' | 'cell';
+
+export interface InputFrame {
+  mx: number;
+  mz: number;
+  aim: number;
+  attack: boolean;
+  discharge: boolean;
+  dodge: boolean;
+  interact: boolean;
+  siphon: boolean;
+}
+
+export const idleInput = (aim = 0): InputFrame => ({
+  mx: 0, mz: 0, aim, attack: false, discharge: false, dodge: false, interact: false, siphon: false,
+});
+
+export type SimEvent =
+  | { t: 'swing'; x: number; z: number; aim: number; step: number }
+  | { t: 'hit'; x: number; z: number; amount: number; who: 'enemy' | 'player' | 'shield'; heavy: boolean }
+  | { t: 'discharge'; x: number; z: number; aim: number; range: number }
+  | { t: 'dodge'; x: number; z: number }
+  | { t: 'siphon'; x: number; z: number; district: District }
+  | { t: 'rupture'; x: number; z: number; radius: number }
+  | { t: 'flask'; x: number; z: number }
+  | { t: 'explode'; x: number; z: number; radius: number }
+  | { t: 'slam'; x: number; z: number; radius: number }
+  | { t: 'death'; x: number; z: number; kind: EnemyKind }
+  | { t: 'core'; x: number; z: number }
+  | { t: 'stagger'; x: number; z: number }
+  | { t: 'door' }
+  | { t: 'toast'; text: string }
+  | { t: 'dialogue'; node: string }
+  | { t: 'puzzle' }
+  | { t: 'greatValve' }
+  | { t: 'bench' }
+  | { t: 'page'; id: string }
+  | { t: 'checkpoint' }
+  | { t: 'playerDead' }
+  | { t: 'bossStart' }
+  | { t: 'bossDead' };

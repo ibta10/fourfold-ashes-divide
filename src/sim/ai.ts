@@ -1,0 +1,175 @@
+// Enemy behaviour. Attacks are telegraphed, and only a few enemies may attack at once.
+import { DIFFICULTY, ENEMIES } from '../content/stats.ts';
+import { angleDiff, type AttackKind, type Enemy, type EnemyState, type World } from './world.ts';
+
+function set(e: Enemy, state: EnemyState, dur = 0) {
+  e.state = state;
+  e.t = 0;
+  e.dur = dur;
+}
+
+export function alert(w: World, e: Enemy) {
+  if (e.state !== 'idle') return;
+  set(e, 'chase');
+  for (const o of w.enemies) if (o.state === 'idle' && Math.hypot(o.x - e.x, o.z - e.z) < 9) set(o, 'chase');
+}
+
+function turn(e: Enemy, target: number, rate: number, dt: number) {
+  const d = angleDiff(target, e.facing);
+  e.facing += Math.max(-rate * dt, Math.min(rate * dt, d));
+}
+
+function walk(w: World, e: Enemy, angle: number, speed: number, dt: number) {
+  w.grid.move(e, Math.cos(angle) * speed * dt, Math.sin(angle) * speed * dt, e.r * 0.85);
+  e.moving = 1;
+}
+
+function approach(w: World, e: Enemy, speed: number, dt: number) {
+  const p = w.player;
+  const d = Math.hypot(p.x - e.x, p.z - e.z);
+  let tx = p.x, tz = p.z;
+  if (d > 4 || !w.grid.lineOfSight(e.x, e.z, p.x, p.z)) {
+    e.repath -= dt;
+    if (e.repath <= 0) {
+      e.path = w.grid.path(e.x, e.z, p.x, p.z);
+      e.repath = 0.4 + w.random() * 0.2;
+    }
+    while (e.path.length > 1 && Math.hypot(e.path[0].x - e.x, e.path[0].z - e.z) < 0.9) e.path.shift();
+    if (e.path.length) { tx = e.path[0].x; tz = e.path[0].z; }
+  }
+  walk(w, e, Math.atan2(tz - e.z, tx - e.x), speed, dt);
+}
+
+const attackers = (w: World) => w.enemies.filter((o) => o.kind !== 'stoker' && (o.state === 'windup' || o.state === 'strike')).length;
+
+function windup(w: World, e: Enemy, attack: AttackKind) {
+  const s = ENEMIES[e.kind];
+  const rage = e.phase === 3 ? 0.75 : 1;
+  e.attack = attack;
+  e.aimX = w.player.x;
+  e.aimZ = w.player.z;
+  set(e, 'windup', s.windup * DIFFICULTY[w.difficulty].windup * rage);
+}
+
+function strike(w: World, e: Enemy) {
+  const p = w.player;
+  const d = Math.hypot(p.x - e.x, p.z - e.z);
+  e.hitDone = false;
+  set(e, 'strike', { lunge: 0.22, baton: 0.18, flask: 0.15, slam: 0.25, charge: 0.7 }[e.attack]);
+  if (e.attack === 'baton') {
+    if (d < 2.9 && Math.abs(angleDiff(Math.atan2(p.z - e.z, p.x - e.x), e.facing)) < 1.2) w.damagePlayer(ENEMIES.warden.damage, e.x, e.z);
+  } else if (e.attack === 'flask') {
+    w.flasks.push({ sx: e.x, sz: e.z, tx: e.aimX, tz: e.aimZ, t: 0, dur: 0.95 });
+    w.emit({ t: 'flask', x: e.x, z: e.z });
+  } else if (e.attack === 'slam') {
+    const cx = e.x + Math.cos(e.facing) * 1.4, cz = e.z + Math.sin(e.facing) * 1.4;
+    w.emit({ t: 'slam', x: cx, z: cz, radius: 4.4 });
+    if (Math.hypot(p.x - cx, p.z - cz) < 4.4) w.damagePlayer(ENEMIES.stoker.damage, cx, cz);
+    if (e.phase === 3) {
+      for (let i = 0; i < 4; i++) {
+        const a = e.facing + Math.PI / 4 + (i * Math.PI) / 2;
+        w.fires.push({ x: cx + Math.cos(a) * 4, z: cz + Math.sin(a) * 4, r: 1.3, t: 3.5 });
+      }
+    }
+  }
+}
+
+function bossPhase(w: World, e: Enemy) {
+  const frac = e.hp / e.maxHp;
+  const phase = frac > 0.6 ? 1 : frac > 0.3 ? 2 : 3;
+  if (phase <= e.phase) return;
+  e.phase = phase;
+  if (phase === 2) {
+    for (const dx of [-7, 7]) {
+      const adds = w.addEnemy('tender', 'boss', e.x + dx, e.z + 3);
+      w.grid.move(adds, 0.01, 0.01, adds.r);
+      alert(w, adds);
+    }
+    w.toast('The casing splits. Tenders crawl out of the vents.');
+  } else w.toast('The Stoker runs hot. It is faster now.');
+}
+
+export function updateEnemy(w: World, e: Enemy, dt: number) {
+  const s = ENEMIES[e.kind];
+  const p = w.player;
+  const d = Math.hypot(p.x - e.x, p.z - e.z);
+  const toP = Math.atan2(p.z - e.z, p.x - e.x);
+  e.cd -= dt;
+  e.t += dt;
+  e.flash = Math.max(0, e.flash - dt);
+  e.shieldDown = Math.max(0, e.shieldDown - dt);
+  e.poise = Math.max(0, e.poise - 5 * dt);
+  e.moving = 0;
+  if (e.kind === 'stoker') bossPhase(w, e);
+
+  switch (e.state) {
+    case 'idle':
+      if (d < 10 && w.grid.lineOfSight(e.x, e.z, p.x, p.z)) alert(w, e);
+      return;
+    case 'stagger':
+    case 'stun':
+    case 'recover':
+      if (e.t >= e.dur) set(e, 'chase');
+      return;
+    case 'windup': {
+      // Aim follows the player for most of the windup, then locks so a dodge beats it.
+      if (e.t < e.dur * 0.65) {
+        e.aimX = p.x;
+        e.aimZ = p.z;
+        turn(e, toP, e.kind === 'warden' ? 3 : 8, dt);
+      }
+      if (e.t >= e.dur) strike(w, e);
+      return;
+    }
+    case 'strike': {
+      if (e.attack === 'lunge' || e.attack === 'charge') {
+        const speed = e.attack === 'lunge' ? 15 : 17;
+        const bx = e.x, bz = e.z;
+        w.grid.move(e, Math.cos(e.facing) * speed * dt, Math.sin(e.facing) * speed * dt, e.r * 0.85);
+        e.moving = 1;
+        if (!e.hitDone && Math.hypot(p.x - e.x, p.z - e.z) < e.r + p.r + 0.3) {
+          e.hitDone = true;
+          w.damagePlayer(s.damage, e.x - Math.cos(e.facing), e.z - Math.sin(e.facing));
+        }
+        if (e.attack === 'charge' && Math.hypot(e.x - bx, e.z - bz) < speed * dt * 0.4 && !e.hitDone) {
+          set(e, 'stun', 2.2);
+          w.emit({ t: 'slam', x: e.x, z: e.z, radius: 2.5 });
+          w.toast('The Stoker rams the wall and reels. Now!');
+          return;
+        }
+      }
+      if (e.t >= e.dur) {
+        set(e, 'recover', s.recover);
+        e.cd = (e.kind === 'sapper' ? 1.8 : 0.9) + w.random() * 0.9;
+      }
+      return;
+    }
+  }
+
+  // chase
+  const sees = w.grid.lineOfSight(e.x, e.z, p.x, p.z);
+  const token = attackers(w) < DIFFICULTY[w.difficulty].attackers;
+  const ready = e.cd <= 0 && sees;
+  if (e.kind === 'tender') {
+    turn(e, toP, 8, dt);
+    if (ready && token && d < 3.6) windup(w, e, 'lunge');
+    else if (d > 3 || !sees) approach(w, e, s.speed, dt);
+    else walk(w, e, toP + (Math.PI / 2) * e.strafe, s.speed * 0.5, dt);
+  } else if (e.kind === 'warden') {
+    turn(e, toP, 2.4, dt); // slow to turn: get behind the shield
+    if (ready && token && d < 2.3) windup(w, e, 'baton');
+    else if (d > 1.9 || !sees) approach(w, e, s.speed, dt);
+  } else if (e.kind === 'sapper') {
+    turn(e, toP, 6, dt);
+    if (ready && token && d < 11.5) windup(w, e, 'flask');
+    else if (d < 4.5 && sees) walk(w, e, toP + Math.PI + 0.5 * e.strafe, s.speed, dt);
+    else if (d > 9 || !sees) approach(w, e, s.speed, dt);
+    else walk(w, e, toP + (Math.PI / 2) * e.strafe, s.speed * 0.45, dt);
+  } else {
+    turn(e, toP, 2.2, dt);
+    if (ready && d > 6.5) windup(w, e, 'charge');
+    else if (ready && d < 5.4) windup(w, e, 'slam');
+    else if (d > 2.6) approach(w, e, s.speed * (e.phase === 3 ? 1.3 : 1), dt);
+  }
+  if (w.random() < dt * 0.25) e.strafe *= -1;
+}
