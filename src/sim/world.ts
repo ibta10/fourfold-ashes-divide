@@ -10,7 +10,7 @@ import { FEED_COST, flow, newPuzzle, type Pipe } from './puzzle.ts';
 import { alert, updateEnemy } from './ai.ts';
 import {
   TICK, TILE,
-  type Allocation, type Difficulty, type District, type EnemyKind, type InputFrame, type Route, type SimEvent, type UpgradeId,
+  type Allocation, type ChargeSource, type Difficulty, type District, type EnemyKind, type InputFrame, type Route, type SimEvent, type UpgradeId,
 } from './types.ts';
 
 export type EnemyState = 'idle' | 'chase' | 'windup' | 'strike' | 'recover' | 'stagger' | 'stun';
@@ -33,7 +33,7 @@ export interface Player {
   swing: { step: number; t: number; hit: boolean; aim: number } | null;
   queued: boolean; combo: number; comboWindow: number;
   dash: { t: number; dx: number; dz: number } | null; dashCd: number;
-  cast: { t: number; aim: number; fired: boolean } | null;
+  cast: { t: number; aim: number; fired: boolean; tone: ChargeSource } | null;
   siphoning: District | null;
 }
 
@@ -159,8 +159,11 @@ export class World implements StoryCtx {
       else if (p.swing && p.swing.step < 2) p.queued = true;
     }
     if (input.discharge && !p.cast) {
+      // District fire burns first, so remember whose it was for the effect.
+      const { lantern, underbank } = this.ledger.held;
+      const tone: ChargeSource = lantern + underbank < 1 ? 'clean' : lantern >= underbank ? 'lantern' : 'underbank';
       if (spend(this.ledger, this.dischargeCost())) {
-        p.cast = { t: 0, aim: input.aim, fired: false };
+        p.cast = { t: 0, aim: input.aim, fired: false, tone };
         p.swing = null;
         p.queued = false;
       } else if (this.hintCd <= 0) {
@@ -188,7 +191,7 @@ export class World implements StoryCtx {
     if (p.cast) {
       p.cast.t += dt;
       p.facing = p.cast.aim;
-      if (!p.cast.fired && p.cast.t >= 0.1) { p.cast.fired = true; this.fireDischarge(p.cast.aim); }
+      if (!p.cast.fired && p.cast.t >= 0.1) { p.cast.fired = true; this.fireDischarge(p.cast.aim, p.cast.tone); }
       if (p.cast.t >= 0.35) p.cast = null;
     }
 
@@ -241,9 +244,9 @@ export class World implements StoryCtx {
     for (const v of this.valves) if (this.inArc(v.x, v.z, 1, aim, 2.2, 1.2)) this.rupture(v);
   }
 
-  private fireDischarge(aim: number) {
+  private fireDischarge(aim: number, tone: ChargeSource) {
     const p = this.player;
-    this.emit({ t: 'discharge', x: p.x, z: p.z, aim, range: 6.8 });
+    this.emit({ t: 'discharge', x: p.x, z: p.z, aim, range: 6.8, tone });
     for (const e of [...this.enemies]) {
       if (!this.inArc(e.x, e.z, e.r, aim, 6.8, 0.52)) continue;
       e.shieldDown = 4;
@@ -435,7 +438,7 @@ export class World implements StoryCtx {
       this.spawn('tutorial');
       for (const e of this.enemies) alert(this, e);
       this.toast('Two tenders tear loose from the yard main!');
-      this.toast('Left click to strike. Space to dodge. When one reels, press E to take its core.');
+      this.toast('Strike with the hook and dodge the red markings. When a machine reels, press E (Use) to take its core.');
     }
     const [x0, z0, x1, z1] = SPAWN_REGIONS.boss;
     const tx = this.player.x / TILE, tz = this.player.z / TILE;
@@ -590,7 +593,7 @@ export class World implements StoryCtx {
   closeDrain() {
     this.ledger.drainClosed = true;
     this.story.flags.drain_decided = true;
-    this.emit({ t: 'slam', x: this.player.x, z: this.player.z, radius: 9 });
+    this.emit({ t: 'stir' });
     this.toast('The wheel slams home. Something far below takes a breath.');
   }
 

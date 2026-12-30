@@ -17,6 +17,16 @@ const lampChoices = [
 ];
 
 export const NODES: Record<string, DialogueNode> = {
+  intro: {
+    who: 'The longest night',
+    text: 'Pressure is falling on both rim mains. The Charter and the Underbank have each sent for the one valvewright they half trust: you, Tamsin Vey.',
+    next: 'intro_2',
+  },
+  intro_2: {
+    who: 'The longest night',
+    text: 'Magistrate Carrow waits east of the Great Valve. Foreman Tamm waits west. Hear them both before you touch anything.',
+  },
+
   carrow_intro: {
     who: CARROW,
     text: 'Vey. Good. Pressure on both rim mains has fallen by a fifth since dusk, and it is still falling.',

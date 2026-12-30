@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MAP_ROWS } from '../src/content/map.ts';
 import { NODES } from '../src/content/dialogue.ts';
-import { epilogue } from '../src/content/lore.ts';
+import { PAGES, epilogue } from '../src/content/lore.ts';
 import { Grid } from '../src/sim/grid.ts';
 import { addClean, forecast, newLedger, siphon, spend } from '../src/sim/ledger.ts';
 import { flow, mask, newPuzzle } from '../src/sim/puzzle.ts';
@@ -22,6 +22,16 @@ test('map rows are even and every point of interest is reachable', () => {
     const end = path[path.length - 1];
     assert.ok(Math.hypot(end.x - m.x, end.z - m.z) <= 3, `path to '${m.ch}' at ${m.tx},${m.tz} ends too far away`);
   }
+});
+
+test('every ledger page is placed on the map and can be read', () => {
+  const w = new World();
+  for (const m of w.grid.markers.filter((q) => q.ch === 'p')) {
+    w.player.x = m.x;
+    w.player.z = m.z;
+    w.interactTarget()!.act();
+  }
+  assert.deepEqual([...w.story.pages].sort(), PAGES.map((p) => p.id).sort());
 });
 
 test('dialogue links all point at real nodes', () => {
