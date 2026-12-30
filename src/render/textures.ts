@@ -201,3 +201,27 @@ export function mistTexture() {
   }
   return tex(c, true);
 }
+
+/** A four-pointed glint, shown at the moment an enemy commits to its attack. */
+export function starTexture(): THREE.Texture {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const x = c.getContext('2d')!;
+  const glow = x.createRadialGradient(64, 64, 0, 64, 64, 40);
+  glow.addColorStop(0, 'rgba(255,240,220,1)');
+  glow.addColorStop(0.25, 'rgba(255,120,70,0.7)');
+  glow.addColorStop(1, 'rgba(255,60,30,0)');
+  x.fillStyle = glow;
+  x.fillRect(0, 0, 128, 128);
+  x.fillStyle = '#fff4e6';
+  x.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const r = i % 2 ? 7 : 62;
+    x.lineTo(64 + Math.cos(a) * r, 64 + Math.sin(a) * r);
+  }
+  x.fill();
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}

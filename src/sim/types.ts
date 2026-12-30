@@ -15,6 +15,8 @@ export interface InputFrame {
   mz: number;
   aim: number;
   attack: boolean;
+  /** True only on the step the attack button went down. The hook pull needs a fresh press. */
+  strike: boolean;
   discharge: boolean;
   dodge: boolean;
   interact: boolean;
@@ -22,12 +24,15 @@ export interface InputFrame {
 }
 
 export const idleInput = (aim = 0): InputFrame => ({
-  mx: 0, mz: 0, aim, attack: false, discharge: false, dodge: false, interact: false, siphon: false,
+  mx: 0, mz: 0, aim, attack: false, strike: false, discharge: false, dodge: false, interact: false, siphon: false,
 });
 
 export type SimEvent =
   | { t: 'swing'; x: number; z: number; aim: number; step: number }
-  | { t: 'hit'; x: number; z: number; amount: number; who: 'enemy' | 'player' | 'shield'; heavy: boolean }
+  | { t: 'hit'; x: number; z: number; amount: number; who: 'enemy' | 'player' | 'shield'; heavy: boolean; angle: number }
+  | { t: 'windup'; x: number; z: number; attack: string }
+  | { t: 'evade'; x: number; z: number }
+  | { t: 'hooked'; x: number; z: number; tx: number; tz: number; counter: boolean }
   | { t: 'discharge'; x: number; z: number; aim: number; range: number; tone: ChargeSource }
   | { t: 'dodge'; x: number; z: number }
   | { t: 'siphon'; x: number; z: number; district: District }
@@ -35,7 +40,7 @@ export type SimEvent =
   | { t: 'flask'; x: number; z: number }
   | { t: 'explode'; x: number; z: number; radius: number }
   | { t: 'slam'; x: number; z: number; radius: number }
-  | { t: 'death'; x: number; z: number; kind: EnemyKind }
+  | { t: 'death'; x: number; z: number; kind: EnemyKind; id: number; angle: number }
   | { t: 'core'; x: number; z: number }
   | { t: 'stagger'; x: number; z: number }
   | { t: 'door' }

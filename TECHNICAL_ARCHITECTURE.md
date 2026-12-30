@@ -15,7 +15,7 @@ TypeScript and Three.js, bundled by esbuild into one HTML file. It runs anywhere
 | `src/audio/` | Synthesized sound effects and music |
 | `src/input.ts` | Keyboard, mouse, gamepad and touch, reduced to one `InputFrame` |
 | `src/main.ts` | Boot, game loop, modes, saving and settings |
-| `tests/` | Unit tests, a scripted player, browser playthrough, sound level check |
+| `tests/` | Unit tests, a scripted player, browser playthrough, frame-stepped combat check, sound level check |
 
 ## Simulation and presentation
 
@@ -38,6 +38,8 @@ The map is not stored. Doors and enemies are rebuilt from the story flags on loa
 - Bloom and a colour grade run after the scene. Walls in front of the player fade with a dithered shader patch.
 - Low renders at 75% resolution without bloom or shadows. Medium renders at full resolution. High allows up to 1.5 times on dense screens and uses larger shadow maps.
 - If play is slower than 40 frames a second early on, and the player has not picked a setting, graphics drop to Low once.
+
+The simulation removes a dead enemy at once. The renderer keeps its model for a few seconds to play the death, so bodies on screen never affect the rules.
 
 ## Build
 

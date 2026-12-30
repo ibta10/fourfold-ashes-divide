@@ -48,7 +48,8 @@ function boot() {
   let world = new World(settings.difficulty);
   let mode: 'title' | 'play' | 'cinema' = 'title';
   let cinema = { t: 0, dur: 0, skippable: true, done: () => {} };
-  let freeze = 0, acc = 0, clock = 0, deathTimer = -1, aim = -Math.PI / 2;
+  // freeze is hit-stop; slow is the brief stretch of time after a last-moment dodge.
+  let freeze = 0, slow = 0, acc = 0, clock = 0, deathTimer = -1, aim = -Math.PI / 2;
   let stirPending = false;
   let saved: SaveData | null = null;
   let switching = false;
@@ -127,7 +128,7 @@ function boot() {
     renderer.load(w);
     ui.clearTransient();
     input.release();
-    freeze = acc = 0;
+    freeze = slow = acc = 0;
     deathTimer = -1;
     stirPending = false;
   }
@@ -191,7 +192,7 @@ function boot() {
     renderer.event(e, world);
     switch (e.t) {
       case 'toast': ui.toast(e.text); break;
-      case 'swing': audio.play('swing'); break;
+      case 'swing': audio.play(e.step === 3 ? 'hook' : 'swing'); break;
       case 'hit': {
         audio.play(e.who === 'shield' ? 'shield' : e.who === 'player' ? 'hurt' : 'hit');
         const at = renderer.project(e.x, 1.9, e.z);
@@ -206,9 +207,21 @@ function boot() {
       case 'flask': audio.play('flask'); break;
       case 'explode': audio.play('explode'); break;
       case 'slam': audio.play('slam'); break;
-      case 'death': audio.play('death'); if (e.kind === 'stoker') { audio.play('explode'); freeze = 0.2; } break;
+      case 'death':
+        audio.play('death');
+        freeze = Math.max(freeze, e.kind === 'stoker' ? 0.2 : 0.06);
+        if (e.kind === 'stoker') audio.play('explode');
+        break;
       case 'core': audio.play('core'); break;
-      case 'stagger': audio.play('stagger'); break;
+      case 'stagger': audio.play('stagger'); freeze = Math.max(freeze, 0.08); break;
+      case 'windup': audio.play(e.attack === 'flask' ? 'fuse' : e.attack === 'slam' || e.attack === 'charge' ? 'roar' : 'tell'); break;
+      case 'evade': {
+        audio.play('evade');
+        slow = 0.3;
+        const at = renderer.project(e.x, 2.4, e.z);
+        if (at.visible) ui.floater(at.x, at.y, 'Counter', 'counter');
+        break;
+      }
       case 'door': audio.play('door'); break;
       case 'bossStart': audio.play('boss'); break;
       case 'stir': stirPending = true; break;
@@ -295,7 +308,8 @@ function boot() {
     if (running) {
       if (freeze > 0) freeze -= dt;
       else {
-        acc = Math.min(acc + dt, TICK * 5);
+        slow = Math.max(0, slow - dt);
+        acc = Math.min(acc + dt * (slow > 0 ? 0.4 : 1), TICK * 5);
         while (acc >= TICK) {
           const frame = input.frame(world, renderer);
           aim = frame.aim;
@@ -322,6 +336,7 @@ function boot() {
     audio.update();
     persist();
     renderer.frame(world, clock, ui.modal === 'pause' ? 0 : dt, aim, mode === 'play');
+    if (mode === 'play') ui.foes(world, (x, y, z) => renderer.project(x, y, z));
 
     // Frame-rate readout: the average and the longest frame of each half second.
     meter.frames++;

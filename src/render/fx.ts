@@ -140,10 +140,11 @@ export class Effects {
     this.shake = 0;
   }
 
-  burst(x: number, y: number, z: number, color: number, count: number, speed: number, size = 0.16, life = 0.55, gravity = 9) {
+  /** Sparks in every direction, or sprayed along `dir` when a blow has one. */
+  burst(x: number, y: number, z: number, color: number, count: number, speed: number, size = 0.16, life = 0.55, gravity = 9, dir?: number) {
     const c = new THREE.Color(color);
     for (let i = 0; i < count; i++) {
-      const a = Math.random() * Math.PI * 2, up = Math.random();
+      const a = dir === undefined ? Math.random() * Math.PI * 2 : dir + (Math.random() - 0.5) * 1.5, up = Math.random();
       const v = speed * (0.35 + Math.random() * 0.65);
       const max = life * (0.6 + Math.random() * 0.7);
       this.sparks.add({ x, y, z, vx: Math.cos(a) * v, vy: up * speed * 0.8, vz: Math.sin(a) * v, life: max, max, size: size * (0.7 + Math.random() * 0.8), grow: -size * 0.5, gravity, drag: 2.2, r: c.r, g: c.g, b: c.b, a: 1 });
@@ -169,19 +170,54 @@ export class Effects {
   }
 
   slash(x: number, z: number, aim: number, step: number) {
+    if (step === 3) return this.thrust(x, z, aim);
     const heavy = step === 2;
-    const geo = new THREE.RingGeometry(1.0, heavy ? 2.7 : 2.3, 24, 1, -1.25, 2.5);
-    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: heavy ? 0xffd27a : 0xbfe9ff, transparent: true, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending }));
+    const outer = heavy ? 2.7 : 2.3;
+    const color = heavy ? 0xffd27a : 0xbfe9ff;
+    const additive = (c: number) => new THREE.MeshBasicMaterial({ color: c, transparent: true, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending });
+    // A soft sweep with a hard bright edge, so the reach of the hook is easy to read.
+    const sweep = new THREE.Mesh(new THREE.RingGeometry(1.0, outer, 24, 1, -1.25, 2.5), additive(color));
+    const edge = new THREE.Mesh(new THREE.RingGeometry(outer - 0.13, outer, 28, 1, -1.25, 2.5), additive(0xffffff));
+    sweep.rotation.x = edge.rotation.x = -Math.PI / 2;
+    const holder = new THREE.Group();
+    holder.add(sweep, edge);
+    holder.position.set(x, 1.0, z);
+    holder.rotation.y = -aim;
+    const dir = step === 1 ? -1 : 1;
+    this.transient(holder, 0.2 + (heavy ? 0.08 : 0), (k) => {
+      (sweep.material as THREE.MeshBasicMaterial).opacity = (1 - k) * 0.55;
+      (edge.material as THREE.MeshBasicMaterial).opacity = (1 - k) ** 2;
+      sweep.rotation.z = edge.rotation.z = dir * (0.7 - k * 1.2);
+    });
+  }
+
+  /** The hook pull: a straight thrust instead of a sweep. */
+  private thrust(x: number, z: number, aim: number) {
+    const mat = new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending });
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 0.34).translate(0.5, 0, 0), mat);
     mesh.rotation.x = -Math.PI / 2;
     const holder = new THREE.Group();
     holder.add(mesh);
     holder.position.set(x, 1.0, z);
     holder.rotation.y = -aim;
-    const dir = step === 1 ? -1 : 1;
-    this.transient(holder, 0.2 + (heavy ? 0.08 : 0), (k) => {
-      (mesh.material as THREE.MeshBasicMaterial).opacity = (1 - k) * 0.7;
-      mesh.rotation.z = dir * (0.7 - k * 1.2);
+    this.transient(holder, 0.3, (k) => {
+      mesh.scale.x = 3.1 * Math.min(1, 0.2 + k * 2.6);
+      mat.opacity = (1 - k) * 0.8;
     });
+  }
+
+  /** The line between the hook and what it caught. */
+  chain(x: number, z: number, tx: number, tz: number, counter: boolean) {
+    const length = Math.hypot(tx - x, tz - z);
+    const mat = new THREE.MeshBasicMaterial({ color: counter ? 0x9ff4ff : 0xffc870, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(length, 0.07, 0.07), mat);
+    mesh.position.set((x + tx) / 2, 1.05, (z + tz) / 2);
+    mesh.rotation.y = -Math.atan2(tz - z, tx - x);
+    this.transient(mesh, 0.22, (k) => {
+      mat.opacity = 1 - k;
+      mesh.scale.set(1 - k * 0.6, 1, 1);
+    });
+    this.burst(tx, 1.05, tz, counter ? 0x9ff4ff : 0xffc870, 10, 5, 0.16, 0.35, 6, Math.atan2(z - tz, x - tx));
   }
 
   beam(x: number, z: number, aim: number, range: number, color: THREE.Color) {

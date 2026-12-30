@@ -182,6 +182,7 @@ export class Input {
     input.mx = mx;
     input.mz = mz;
     input.attack = this.pressed.has('attack') || this.mouse.left || k('KeyJ') === 1 || this.touchHeld.has('attack') || this.padHeld.has(2);
+    input.strike = this.pressed.has('attack');
     input.discharge = this.pressed.has('discharge');
     input.dodge = this.pressed.has('dodge');
     input.interact = this.pressed.has('interact');

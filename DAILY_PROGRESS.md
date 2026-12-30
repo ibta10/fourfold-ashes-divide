@@ -2,8 +2,14 @@
 
 Dates are Bangladesh time.
 
+## 31 December 2026
+
+- Tested the combat pass in the browser with a new frame-stepped check.
+- Fixed the white hit flash, a boss collapse that was hard to see, and a counter awarded after a landed lunge.
+
 ## 30 December 2026
 
+- Began the combat pass: hook pull and counter, knockback, hit reactions, death animations, attack cues and enemy bars.
 - Finished the full browser playthrough test and fixed what it showed. The list is in [BUGS_AND_TESTS.md](BUGS_AND_TESTS.md).
 - GitHub access started working. Pushed the code.
 - Embedded the fonts, rebalanced the sound effects, added a frame-rate readout.
