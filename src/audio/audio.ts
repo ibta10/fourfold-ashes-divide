@@ -4,7 +4,8 @@ type Wave = OscillatorType;
 
 export type Sound =
   | 'swing' | 'hit' | 'shield' | 'discharge' | 'dodge' | 'siphon' | 'rupture' | 'flask' | 'explode' | 'slam' | 'death' | 'core'
-  | 'stagger' | 'door' | 'stir' | 'hurt' | 'boss' | 'page' | 'click' | 'pipe' | 'open' | 'buy' | 'blip';
+  | 'stagger' | 'door' | 'stir' | 'hurt' | 'boss' | 'page' | 'click' | 'pipe' | 'open' | 'buy' | 'blip'
+  | 'hook' | 'evade' | 'tell' | 'fuse' | 'roar';
 
 const CHORDS = [
   [38, 45, 53, 57], // D minor
@@ -167,6 +168,12 @@ export class Audio {
       case 'open': [392, 523, 784].forEach((f, i) => this.tone('triangle', f, f, t + i * 0.09, 0.14, 0.01, 0.4)); break;
       case 'buy': [587, 880].forEach((f, i) => this.tone('sine', f, f, t + i * 0.08, 0.16, 0.005, 0.35)); break;
       case 'blip': this.tone('triangle', 260 + Math.random() * 60, 240, t, 0.3, 0.002, 0.035); break;
+      case 'hook': this.hiss('bandpass', 2400, 500, t, 1.1, 0.01, 0.18); this.tone('square', 190, 120, t + 0.05, 0.22, 0.003, 0.12); break;
+      case 'evade': this.tone('sine', 660, 1320, t, 0.3, 0.01, 0.22); this.tone('sine', 990, 1980, t + 0.05, 0.2, 0.01, 0.25); break;
+      // Attack cues: a ratchet for blades and batons, a fuse for flasks, a groan for the Stoker.
+      case 'tell': for (const d of [0, 0.07]) this.tone('square', 1150, 900, t + d, 0.2, 0.002, 0.04); break;
+      case 'fuse': this.hiss('highpass', 2500, 5200, t, 0.5, 0.06, 0.4); break;
+      case 'roar': this.tone('sawtooth', 62, 128, t, 0.3, 0.25, 0.6); this.hiss('lowpass', 260, 900, t, 0.7, 0.3, 0.5); break;
     }
   }
 

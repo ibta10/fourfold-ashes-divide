@@ -11,7 +11,7 @@ import { TILE, type SimEvent } from '../sim/types.ts';
 import { EYE, Level, fade, type LightSource } from './level.ts';
 import { EnemyView, LOOKS, PersonView, PlayerView, disposeView, makeEnemyView } from './actors.ts';
 import { Effects } from './fx.ts';
-import { glowTexture, puffTexture } from './textures.ts';
+import { glowTexture, puffTexture, starTexture } from './textures.ts';
 
 export type Quality = 'low' | 'medium' | 'high';
 export type Shot = 'play' | 'title' | 'eye' | 'finale';
@@ -70,6 +70,9 @@ export class Renderer {
   private player!: PlayerView;
   private people: { ch: string; view: PersonView; mark: THREE.Sprite; x: number; z: number }[] = [];
   private enemies = new Map<number, EnemyView>();
+  /** Bodies still playing out their deaths. */
+  private dying: { view: EnemyView; t: number; blow: number }[] = [];
+  private starTex = starTexture();
   private beacons: THREE.Mesh[] = [];
   private arrow: THREE.Mesh;
   private glowTex = glowTexture();
@@ -155,11 +158,10 @@ export class Renderer {
   /** (Re)build everything tied to a particular world. */
   load(world: World) {
     this.fx.reset();
-    for (const v of this.enemies.values()) {
-      this.scene.remove(v.r.root);
-      disposeView(v.r.root);
-    }
+    for (const v of this.enemies.values()) this.drop(v);
     this.enemies.clear();
+    for (const d of this.dying) this.drop(d.view);
+    this.dying = [];
     if (!this.level) {
       this.level = new Level(world);
       this.scene.add(this.level.group);
@@ -178,6 +180,11 @@ export class Renderer {
     this.focus.set(world.player.x, 0, world.player.z);
   }
 
+  private drop(view: EnemyView) {
+    this.scene.remove(view.r.root);
+    disposeView(view.r.root);
+  }
+
   setShot(shot: Shot) {
     this.shot = shot;
     this.shotTime = 0;
@@ -193,8 +200,10 @@ export class Renderer {
           fx.burst(e.x, 1.2, e.z, 0xcfe4ff, 14, 7, 0.14, 0.3);
           fx.shake = Math.max(fx.shake, 0.1);
         } else if (e.who === 'enemy') {
-          fx.burst(e.x, 1.0, e.z, 0xffc870, e.heavy ? 26 : 12, e.heavy ? 9 : 6, 0.17, 0.4);
-          fx.flashLight(e.x, 1.6, e.z, 0xffb050, e.heavy ? 22 : 10, 7, 0.12);
+          fx.burst(e.x, 1.0, e.z, 0xffc870, e.heavy ? 24 : 12, e.heavy ? 12 : 8, 0.17, 0.4, 9, e.angle);
+          fx.burst(e.x, 1.0, e.z, 0xfff0d0, 4, 2.5, 0.34, 0.16, 0);
+          // Held above the two fighters, so neither one is washed out.
+          fx.flashLight(e.x - Math.cos(e.angle) * 0.4, 2.8, e.z - Math.sin(e.angle) * 0.4 + 0.6, 0xffb050, e.heavy ? 8 : 4, 6, 0.12);
           if (e.heavy) fx.shake = Math.max(fx.shake, 0.22);
         } else {
           fx.burst(e.x, 1.1, e.z, 0xff4a3a, 18, 6, 0.18, 0.45);
@@ -233,7 +242,17 @@ export class Renderer {
         fx.burst(e.x, 0.3, e.z, 0xffb060, 30, 8, 0.2, 0.5);
         fx.shake = Math.max(fx.shake, 0.55);
         break;
-      case 'death':
+      case 'hooked': fx.chain(e.x, e.z, e.tx, e.tz, e.counter); break;
+      case 'evade':
+        fx.shockwave(e.x, e.z, 1.6, 0x9ff4ff, 0.35);
+        fx.burst(e.x, 0.9, e.z, 0x9ff4ff, 16, 4, 0.15, 0.4, 0);
+        break;
+      case 'death': {
+        const view = this.enemies.get(e.id);
+        if (view) {
+          this.enemies.delete(e.id);
+          this.dying.push({ view, t: 0, blow: e.angle });
+        }
         fx.burst(e.x, 0.9, e.z, e.kind === 'tender' || e.kind === 'stoker' ? 0x8fe8ff : 0xd8b070, e.kind === 'stoker' ? 220 : 40, e.kind === 'stoker' ? 14 : 7, 0.24, 0.9);
         fx.puff(e.x, 0.6, e.z, 0.28, e.kind === 'stoker' ? 50 : 10, 1.0, 1.2, 2, 1.6, 0.6);
         if (e.kind === 'stoker') {
@@ -242,6 +261,7 @@ export class Renderer {
           fx.shake = 0.9;
         }
         break;
+      }
       case 'core':
         fx.burst(e.x, 1.0, e.z, 0x6ff2ff, 46, 6, 0.24, 0.7, 1);
         fx.flashLight(e.x, 1.4, e.z, 0x6ff2ff, 30, 9, 0.35);
@@ -342,7 +362,7 @@ export class Renderer {
       seen.add(e.id);
       let v = this.enemies.get(e.id);
       if (!v) {
-        v = makeEnemyView(e.kind, this.glowTex);
+        v = makeEnemyView(e.kind, this.glowTex, this.starTex);
         this.enemies.set(e.id, v);
         this.scene.add(v.r.root);
       }
@@ -350,9 +370,20 @@ export class Renderer {
     }
     for (const [id, v] of this.enemies) {
       if (seen.has(id)) continue;
-      this.scene.remove(v.r.root);
-      disposeView(v.r.root);
+      this.drop(v);
       this.enemies.delete(id);
+    }
+    for (let i = this.dying.length - 1; i >= 0; i--) {
+      const d = this.dying[i];
+      d.t += dt;
+      const at = d.view.r.root.position;
+      if (d.view.r.root.userData.vents && d.t < 4 && Math.random() < dt * 9) {
+        this.fx.puff(at.x + (Math.random() - 0.5) * 1.6, 1.6 + Math.random(), at.z + (Math.random() - 0.5) * 1.6, 0.55, 3, 0.7, 1.6, 0.6, 1.5);
+        this.fx.burst(at.x, 1.8, at.z, 0xff9a3a, 8, 4, 0.14, 0.5);
+      }
+      if (d.view.die(d.t, d.blow)) continue;
+      this.drop(d.view);
+      this.dying.splice(i, 1);
     }
 
     for (const n of this.people) {

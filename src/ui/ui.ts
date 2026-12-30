@@ -1,6 +1,6 @@
 // Everything drawn with HTML: instruments, speech, decision plates and the title screen.
 import { PAGES, epilogue } from '../content/lore.ts';
-import { UPGRADES } from '../content/stats.ts';
+import { ENEMIES, UPGRADES } from '../content/stats.ts';
 import { hasNews, objectiveTargets } from '../sim/guide.ts';
 import { charge, forecast } from '../sim/ledger.ts';
 import { COLS, FEED_COST, INLET, OUTLET, flow, mask, newPuzzle, type Pipe } from '../sim/puzzle.ts';
@@ -92,7 +92,12 @@ export class UI {
     this.set('side', 'h', side.join('|'), (n) => n.replaceChildren(...side.map((s) => el('li', {}, s))));
     const boss = world.boss();
     this.set('boss', 'v', boss ? '1' : '0', (n) => (n.hidden = !boss));
-    if (boss) this.width('boss-hp', boss.hp / boss.maxHp);
+    if (boss) {
+      const down = boss.state === 'stagger';
+      this.width('boss-hp', boss.hp / boss.maxHp);
+      this.width('boss-poise', down ? 1 : boss.poise / ENEMIES.stoker.poise);
+      this.set('boss-down', 'v', down ? '1' : '0', () => $('boss').classList.toggle('down', down));
+    }
     const busy = !!world.dialogue || !!this.modal;
     this.set('hud', 'c', world.dialogue ? 'talking' : '', (n) => (n.className = world.dialogue ? 'talking' : ''));
     const prompt = busy ? '' : world.prompt() ?? '';
@@ -161,6 +166,25 @@ export class UI {
     x.restore();
   }
 
+  /** Health and balance bars over any enemy that has been hurt. The second bar fills towards a stagger. */
+  foes(world: World, project: (x: number, y: number, z: number) => { x: number; y: number; visible: boolean }) {
+    const box = $('foes');
+    const hurt = world.enemies.filter((e) => e.kind !== 'stoker' && (e.hp < e.maxHp || e.poise > 0));
+    while (box.children.length < hurt.length) box.append(el('div', { class: 'foe' }, el('div', {}, el('i')), el('div', {}, el('i'))));
+    [...box.children].forEach((node, i) => {
+      const n = node as HTMLElement, e = hurt[i];
+      const at = e && project(e.x, { tender: 1.75, warden: 2.6, sapper: 2.15, stoker: 0 }[e.kind], e.z);
+      n.hidden = !at?.visible;
+      if (!at?.visible) return;
+      const down = e.state === 'stagger';
+      n.classList.toggle('down', down);
+      n.style.transform = `translate(${at.x.toFixed(1)}px, ${at.y.toFixed(1)}px)`;
+      const [hp, poise] = n.querySelectorAll('i');
+      hp.style.width = `${Math.max(0, (e.hp / e.maxHp) * 100).toFixed(1)}%`;
+      poise.style.width = `${(down ? 100 : (e.poise / ENEMIES[e.kind].poise) * 100).toFixed(1)}%`;
+    });
+  }
+
   floater(x: number, y: number, text: string, cls: string) {
     const n = el('span', { class: cls }, text);
     n.style.left = `${x + (Math.random() - 0.5) * 26}px`;
@@ -183,6 +207,7 @@ export class UI {
   clearTransient() {
     $('toasts').replaceChildren();
     $('floaters').replaceChildren();
+    $('foes').replaceChildren();
     this.cache.clear();
     this.mapBase = null;
   }
@@ -314,6 +339,7 @@ export class UI {
           ['Left click, or J', 'Strike with the valve hook (three-hit combo)'],
           ['Right click, or Q', 'Gauntlet burst (spends charge, breaks a Warden\u2019s guard)'],
           ['Space or Shift', 'Dodge (you cannot be hit mid-dodge)'],
+          ['Strike just after a dodge', 'Hook pull: drag an enemy in and open a Warden\u2019s guard'],
           ['E', 'Talk, use, rip out a reeling machine\u2019s core'],
           ['Hold E at a main', 'Draw sleepfire from that district'],
           ['Esc', 'Pause'],
@@ -324,7 +350,7 @@ export class UI {
           keys,
           el('h3', {}, 'The ledger'),
           p('Your gauntlet fills two ways. Cracking a machine\u2019s core gives clean charge that nobody misses. Drawing from a district main is quick and safe for you, and that district has less heat when the night is decided.'),
-          p('Red-orange ground markings show where an attack will land. Spinning valve wheels burst steam if you hit them.'),
+          p('Red-orange ground markings show where an attack will land. A white glint over an enemy means its aim has locked. Dodge out of a blow at the last moment and your next hook pull hits twice as hard. Spinning valve wheels burst steam if you hit them.'),
           row(this.button('Back', done)),
         );
         break;

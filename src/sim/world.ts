@@ -7,7 +7,7 @@ import { Grid, type Marker } from './grid.ts';
 import { addClean, gift, newLedger, siphon, spend, type Ledger } from './ledger.ts';
 import { newStory, type Choice, type DialogueNode, type StoryCtx, type StoryState } from './story.ts';
 import { FEED_COST, flow, newPuzzle, type Pipe } from './puzzle.ts';
-import { alert, updateEnemy } from './ai.ts';
+import { alert, interrupt, updateEnemy } from './ai.ts';
 import {
   TICK, TILE,
   type Allocation, type ChargeSource, type Difficulty, type District, type EnemyKind, type InputFrame, type Route, type SimEvent, type UpgradeId,
@@ -25,16 +25,26 @@ export interface Enemy {
   poise: number; shieldDown: number; cd: number; phase: number;
   path: { x: number; z: number }[]; repath: number; strafe: number;
   flash: number; moving: number;
+  /** Hit reaction: seconds left, the way the blow travelled, and knockback still to be covered. */
+  reel: number; heavy: boolean; hurtA: number; block: number; pushX: number; pushZ: number;
+  /** Where the current lunge or charge started. */
+  sx: number; sz: number;
 }
 
 export interface Player {
   x: number; z: number; r: number; facing: number;
   hp: number; stamina: number; iframes: number; sinceHurt: number; flash: number; moving: number;
-  swing: { step: number; t: number; hit: boolean; aim: number } | null;
+  swing: { step: number; t: number; hit: boolean; aim: number; counter: boolean } | null;
   queued: boolean; combo: number; comboWindow: number;
   dash: { t: number; dx: number; dz: number } | null; dashCd: number;
   cast: { t: number; aim: number; fired: boolean; tone: ChargeSource } | null;
   siphoning: District | null;
+  /** Seconds since the last dodge began, and where it began. */
+  dodgeT: number; fromX: number; fromZ: number;
+  /** Time left to turn a fresh strike into a hook pull: after any dodge, or after a last-moment one. */
+  hookWindow: number; hookQueued: boolean; counter: number; evaded: boolean;
+  /** Animation timers. */
+  finisher: number; finishA: number; clang: number; hurtA: number;
 }
 
 export interface Flask { sx: number; sz: number; tx: number; tz: number; t: number; dur: number }
@@ -48,7 +58,12 @@ export interface SaveData {
 }
 
 export const MAX_HP = 100;
-export const SWING: [windup: number, recover: number][] = [[0.1, 0.22], [0.1, 0.22], [0.19, 0.34]];
+// Three combo steps, then the hook pull.
+export const SWING: [windup: number, recover: number][] = [[0.1, 0.22], [0.1, 0.22], [0.19, 0.34], [0.12, 0.3]];
+export const PULL = { step: 3, range: 3.1, half: 0.75, damage: 14, poise: 20, drag: 1.7, open: 2.5, window: 0.25, counter: 0.7 };
+/** A dodge started this recently counts as slipping an attack. */
+export const EVADE_WINDOW = 0.35;
+export const REEL = 0.22;
 export const angleDiff = (a: number, b: number) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
 
 const NAMES: Record<string, string> = {
@@ -85,6 +100,8 @@ export class World implements StoryCtx {
       x: start.x, z: start.z, r: 0.45, facing: -Math.PI / 2,
       hp: MAX_HP, stamina: 100, iframes: 0, sinceHurt: 99, flash: 0, moving: 0,
       swing: null, queued: false, combo: 0, comboWindow: 0, dash: null, dashCd: 0, cast: null, siphoning: null,
+      dodgeT: 99, fromX: start.x, fromZ: start.z, hookWindow: 0, hookQueued: false, counter: 0, evaded: false,
+      finisher: 0, finishA: 0, clang: 0, hurtA: 0,
     };
   }
 
@@ -126,6 +143,11 @@ export class World implements StoryCtx {
     p.flash = Math.max(0, p.flash - dt);
     p.sinceHurt += dt;
     p.dashCd -= dt;
+    p.dodgeT += dt;
+    p.counter = Math.max(0, p.counter - dt);
+    p.hookWindow = Math.max(0, p.hookWindow - dt);
+    p.finisher = Math.max(0, p.finisher - dt);
+    p.clang = Math.max(0, p.clang - dt);
     p.siphoning = null;
     p.moving = 0;
     if (!p.dash) p.stamina = Math.min(100, p.stamina + (this.story.upgrades.includes('bellows') ? 51 : 34) * dt);
@@ -144,17 +166,26 @@ export class World implements StoryCtx {
       p.swing = null;
       p.cast = null;
       p.queued = false;
+      p.hookQueued = false;
+      p.dodgeT = 0;
+      p.fromX = p.x;
+      p.fromZ = p.z;
+      p.evaded = false;
       this.emit({ t: 'dodge', x: p.x, z: p.z });
     }
     if (p.dash) {
+      if (input.strike) p.hookQueued = true;
       p.dash.t += dt;
       this.grid.move(p, p.dash.dx * 17 * dt, p.dash.dz * 17 * dt, p.r);
       p.moving = 1;
-      if (p.dash.t >= 0.2) { p.dash = null; p.dashCd = 0.12; }
+      if (p.dash.t >= 0.2) { p.dash = null; p.dashCd = 0.12; p.hookWindow = PULL.window; }
       return;
     }
 
-    if (input.attack) {
+    // A fresh strike just after a dodge is a hook pull. It can also cut short a swing that has not landed.
+    const pull = (p.hookQueued || input.strike) && (p.hookWindow > 0 || p.counter > 0) && !p.cast && (!p.swing || (!p.swing.hit && p.swing.step !== PULL.step));
+    if (pull) this.startSwing(PULL.step, input.aim);
+    else if (input.attack) {
       if (!p.swing && !p.cast) this.startSwing(p.comboWindow > 0 ? p.combo : 0, input.aim);
       else if (p.swing && p.swing.step < 2) p.queued = true;
     }
@@ -178,12 +209,19 @@ export class World implements StoryCtx {
       const [wind, rec] = SWING[s.step];
       s.t += dt;
       p.facing = s.aim;
-      if (s.t < wind) this.grid.move(p, Math.cos(s.aim) * 3.2 * dt, Math.sin(s.aim) * 3.2 * dt, p.r);
-      if (!s.hit && s.t >= wind) { s.hit = true; this.resolveSwing(s.step, s.aim); }
+      // The pull lunges further than a swing, but stops short of whatever is already in reach.
+      const reached = s.step === PULL.step && this.enemies.some((e) => this.inArc(e.x, e.z, e.r, s.aim, p.r + 0.35, PULL.half));
+      const lunge = s.step === PULL.step ? (reached ? 0 : 11) : 3.2;
+      if (s.t < wind) this.grid.move(p, Math.cos(s.aim) * lunge * dt, Math.sin(s.aim) * lunge * dt, p.r);
+      if (!s.hit && s.t >= wind) {
+        s.hit = true;
+        if (s.step === PULL.step) this.resolvePull(s.aim, s.counter);
+        else this.resolveSwing(s.step, s.aim);
+      }
       if (s.t >= wind + rec) {
         p.swing = null;
         if (p.queued && s.step < 2) this.startSwing(s.step + 1, input.aim);
-        else { p.combo = (s.step + 1) % 3; p.comboWindow = 0.4; }
+        else { p.combo = s.step === PULL.step ? 0 : (s.step + 1) % 3; p.comboWindow = 0.4; }
         p.queued = false;
       }
     } else p.comboWindow = Math.max(0, p.comboWindow - dt);
@@ -209,7 +247,14 @@ export class World implements StoryCtx {
 
   private startSwing(step: number, aim: number) {
     const p = this.player;
-    p.swing = { step, t: 0, hit: false, aim };
+    const counter = step === PULL.step && p.counter > 0;
+    if (step === PULL.step) {
+      p.hookWindow = 0;
+      p.hookQueued = false;
+      p.counter = 0;
+      p.queued = false;
+    }
+    p.swing = { step, t: 0, hit: false, aim, counter };
     this.emit({ t: 'swing', x: p.x, z: p.z, aim, step });
   }
 
@@ -234,7 +279,13 @@ export class World implements StoryCtx {
     for (const e of [...this.enemies]) {
       if (!this.inArc(e.x, e.z, e.r, aim, 2.3, 1.2)) continue;
       if (this.shieldBlocks(e)) {
-        this.emit({ t: 'hit', x: e.x, z: e.z, amount: 0, who: 'shield', heavy: step === 2 });
+        this.emit({ t: 'hit', x: e.x, z: e.z, amount: 0, who: 'shield', heavy: step === 2, angle: aim });
+        e.block = 0.2;
+        p.clang = 0.18;
+        if (!this.story.flags.tip_shield) {
+          this.story.flags.tip_shield = true;
+          this.toast('The shield holds. Dodge, then strike, to drag it open, or use a burst.');
+        }
         alert(this, e);
         this.addPoise(e, poise * 0.6);
         continue;
@@ -242,6 +293,40 @@ export class World implements StoryCtx {
       this.damageEnemy(e, dmg, poise, p.x, p.z, step === 2 ? 0.9 : 0.2, step === 2);
     }
     for (const v of this.valves) if (this.inArc(v.x, v.z, 1, aim, 2.2, 1.2)) this.rupture(v);
+  }
+
+  /** The hook catches on whatever is ahead and drags it in, opening a Warden's guard on the way. */
+  private resolvePull(aim: number, counter: boolean) {
+    const p = this.player;
+    const dmg = PULL.damage * (this.story.upgrades.includes('hook') ? 1.35 : 1) * (counter ? 1.5 : 1);
+    for (const e of [...this.enemies]) {
+      if (!this.inArc(e.x, e.z, e.r, aim, PULL.range, PULL.half)) continue;
+      if (e.kind === 'warden') e.shieldDown = Math.max(e.shieldDown, PULL.open);
+      this.damageEnemy(e, dmg, PULL.poise * (counter ? 2 : 1), p.x, p.z, 0, true);
+      if (!this.enemies.includes(e)) continue;
+      const d = Math.hypot(e.x - p.x, e.z - p.z) || 0.001;
+      this.emit({ t: 'hooked', x: p.x, z: p.z, tx: e.x, tz: e.z, counter });
+      if (e.kind === 'stoker') continue; // far too heavy to move
+      const drag = Math.min(PULL.drag, Math.max(0, d - (p.r + e.r + 0.25)));
+      e.pushX = ((p.x - e.x) / d) * drag;
+      e.pushZ = ((p.z - e.z) / d) * drag;
+      e.hurtA = Math.atan2(p.z - e.z, p.x - e.x);
+      if (e.kind !== 'warden') interrupt(e);
+    }
+    for (const v of this.valves) if (this.inArc(v.x, v.z, 1, aim, PULL.range, PULL.half)) this.rupture(v);
+  }
+
+  /**
+   * An attack has just covered `zone`. A dodge made at the last moment, out of the zone or
+   * through the blow, earns a counter: the next hook pull hits twice as hard.
+   */
+  slipped(zone: (x: number, z: number) => boolean) {
+    const p = this.player;
+    if (this.dead || p.evaded || p.dodgeT > EVADE_WINDOW || !zone(p.fromX, p.fromZ)) return;
+    if (zone(p.x, p.z) && p.iframes <= 0) return; // caught
+    p.evaded = true;
+    p.counter = PULL.counter;
+    this.emit({ t: 'evade', x: p.x, z: p.z });
   }
 
   private fireDischarge(aim: number, tone: ChargeSource) {
@@ -285,11 +370,14 @@ export class World implements StoryCtx {
     if (e.state === 'stagger') amount *= 1.4;
     e.hp -= amount;
     e.flash = 0.12;
+    e.reel = REEL;
+    e.heavy = heavy;
+    e.hurtA = Math.atan2(e.z - fz, e.x - fx);
     alert(this, e);
-    this.emit({ t: 'hit', x: e.x, z: e.z, amount: Math.round(amount), who: 'enemy', heavy });
+    this.emit({ t: 'hit', x: e.x, z: e.z, amount: Math.round(amount), who: 'enemy', heavy, angle: e.hurtA });
     if (knock && e.kind !== 'stoker') {
-      const a = Math.atan2(e.z - fz, e.x - fx);
-      this.grid.move(e, Math.cos(a) * knock, Math.sin(a) * knock, e.r);
+      e.pushX = Math.cos(e.hurtA) * knock;
+      e.pushZ = Math.sin(e.hurtA) * knock;
     }
     if (e.hp <= 0) this.kill(e);
     else this.addPoise(e, poise);
@@ -300,7 +388,7 @@ export class World implements StoryCtx {
     if (i < 0) return;
     this.enemies.splice(i, 1);
     this.story.salvage += ENEMIES[e.kind].salvage;
-    this.emit({ t: 'death', x: e.x, z: e.z, kind: e.kind });
+    this.emit({ t: 'death', x: e.x, z: e.z, kind: e.kind, id: e.id, angle: e.hurtA });
     if (e.kind === 'stoker') {
       addClean(this.ledger, 30, this.capacity());
       this.ledger.cores++;
@@ -314,6 +402,9 @@ export class World implements StoryCtx {
   private finish(e: Enemy) {
     const machine = ENEMIES[e.kind].machine;
     this.player.iframes = Math.max(this.player.iframes, 0.45);
+    this.player.finisher = 0.4;
+    this.player.finishA = Math.atan2(e.z - this.player.z, e.x - this.player.x);
+    e.hurtA = this.player.finishA;
     if (machine) {
       const got = addClean(this.ledger, 25, this.capacity());
       this.ledger.cores++;
@@ -333,8 +424,9 @@ export class World implements StoryCtx {
     p.sinceHurt = 0;
     p.flash = 0.25;
     const a = Math.atan2(p.z - fz, p.x - fx);
+    p.hurtA = a;
     this.grid.move(p, Math.cos(a) * 0.5, Math.sin(a) * 0.5, p.r);
-    this.emit({ t: 'hit', x: p.x, z: p.z, amount: Math.round(amount), who: 'player', heavy: amount >= 15 });
+    this.emit({ t: 'hit', x: p.x, z: p.z, amount: Math.round(amount), who: 'player', heavy: amount >= 15, angle: a });
     this.checkDeath();
   }
 
@@ -352,7 +444,9 @@ export class World implements StoryCtx {
       if (f.t < f.dur) continue;
       this.flasks.splice(this.flasks.indexOf(f), 1);
       this.emit({ t: 'explode', x: f.tx, z: f.tz, radius: 2.3 });
-      if (Math.hypot(p.x - f.tx, p.z - f.tz) < 2.3 + p.r * 0.5) this.damagePlayer(ENEMIES.sapper.damage, f.tx, f.tz);
+      const inBlast = (x: number, z: number) => Math.hypot(x - f.tx, z - f.tz) < 2.3 + p.r * 0.5;
+      this.slipped(inBlast);
+      if (inBlast(p.x, p.z)) this.damagePlayer(ENEMIES.sapper.damage, f.tx, f.tz);
       // Flasks do not take sides: baiting one onto another enemy works.
       for (const e of [...this.enemies]) {
         if (Math.hypot(e.x - f.tx, e.z - f.tz) < 2.3) this.damageEnemy(e, 20, 20, f.tx, f.tz, 0.6, false);
@@ -418,6 +512,7 @@ export class World implements StoryCtx {
       state: 'idle', t: 0, dur: 0, attack: 'lunge', aimX: x, aimZ: z, hitDone: false,
       poise: 0, shieldDown: 0, cd: 0.6 + this.random(), phase: 1,
       path: [], repath: 0, strafe: this.random() < 0.5 ? 1 : -1, flash: 0, moving: 0,
+      reel: 0, heavy: false, hurtA: 0, block: 0, pushX: 0, pushZ: 0, sx: x, sz: z,
     };
     this.enemies.push(e);
     return e;
@@ -439,6 +534,7 @@ export class World implements StoryCtx {
       for (const e of this.enemies) alert(this, e);
       this.toast('Two tenders tear loose from the yard main!');
       this.toast('Strike with the hook and dodge the red markings. When a machine reels, press E (Use) to take its core.');
+      this.toast('Strike just after a dodge to hook an enemy and drag it in.');
     }
     const [x0, z0, x1, z1] = SPAWN_REGIONS.boss;
     const tx = this.player.x / TILE, tz = this.player.z / TILE;

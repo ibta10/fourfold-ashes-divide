@@ -113,6 +113,134 @@ test('standing still in a fight gets you hurt; a dodge has invulnerability', () 
   assert.equal(w.player.hp, hp);
 });
 
+/** A world with the player in open ground, and a direction with room in front. */
+function arena() {
+  const w = new World();
+  const m = w.marker('C');
+  w.player.x = m.x;
+  w.player.z = m.z + 3;
+  w.story.flags.tutorial_cleared = true; // keep scripted spawns out of the way
+  const open = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => (i * Math.PI) / 4).find((a) => {
+    const far = { x: w.player.x + Math.cos(a) * 7, z: w.player.z + Math.sin(a) * 7 };
+    return w.grid.lineOfSight(w.player.x, w.player.z, far.x, far.z);
+  });
+  assert.ok(open !== undefined, 'the test needs open ground');
+  return { w, a: open };
+}
+
+function run(w: World, steps: number, input = idleInput()) {
+  const seen: string[] = [];
+  for (let i = 0; i < steps; i++) {
+    w.step(input);
+    seen.push(...w.events.splice(0).map((e) => e.t));
+  }
+  return seen;
+}
+
+test('a fresh strike after a dodge hooks an enemy and drags it in', () => {
+  const { w, a } = arena();
+  const p = w.player;
+  const push = { ...idleInput(a), mx: Math.cos(a), mz: Math.sin(a) };
+  w.step({ ...push, dodge: true });
+  run(w, 13, push);
+  assert.equal(p.dash, null);
+  const e = w.addEnemy('tender', 'tutorial', p.x + Math.cos(a) * 3, p.z + Math.sin(a) * 3);
+  e.state = 'windup';
+  e.dur = 5;
+  e.facing = a + Math.PI;
+  const before = Math.hypot(e.x - p.x, e.z - p.z);
+  w.step({ ...idleInput(a), attack: true, strike: true });
+  assert.equal(p.swing?.step, 3, 'the press became a hook pull');
+  assert.ok(run(w, 30, idleInput(a)).includes('hooked'));
+  assert.ok(Math.hypot(e.x - p.x, e.z - p.z) < before - 0.8, 'it was dragged closer');
+  assert.ok(e.hp < e.maxHp);
+  assert.notEqual(e.state, 'windup', 'the yank spoils a tender\u2019s wind-up');
+});
+
+test('a held button does not hook, and the pull opens a Warden\u2019s guard', () => {
+  const { w, a } = arena();
+  const p = w.player;
+  w.step({ ...idleInput(a), dodge: true, mx: Math.cos(a), mz: Math.sin(a) });
+  run(w, 13, idleInput(a));
+  w.step({ ...idleInput(a), attack: true });
+  assert.equal(p.swing?.step, 0, 'holding the button gives an ordinary strike');
+  run(w, 60);
+  const e = w.addEnemy('warden', 'tutorial', p.x + Math.cos(a) * 2.4, p.z + Math.sin(a) * 2.4);
+  e.state = 'stun';
+  e.dur = 0.01;
+  e.facing = a + Math.PI;
+  e.cd = 10;
+  w.step({ ...idleInput(a), attack: true, strike: true });
+  run(w, 30);
+  assert.equal(e.hp, e.maxHp, 'the shield blocks an ordinary strike');
+  w.step({ ...idleInput(a), dodge: true, mx: -Math.cos(a), mz: -Math.sin(a) });
+  run(w, 13);
+  e.x = p.x + Math.cos(a) * 2.4;
+  e.z = p.z + Math.sin(a) * 2.4;
+  e.facing = a + Math.PI;
+  w.step({ ...idleInput(a), attack: true, strike: true });
+  run(w, 20);
+  assert.ok(e.hp < e.maxHp, 'the pull gets through');
+  assert.ok(e.shieldDown > 1.5);
+});
+
+test('a last-moment dodge out of an attack earns a counter', () => {
+  const { w, a } = arena();
+  const p = w.player;
+  const e = w.addEnemy('warden', 'tutorial', p.x + Math.cos(a) * 2, p.z + Math.sin(a) * 2);
+  Object.assign(e, { state: 'windup', attack: 'baton', dur: 0.7, t: 0.62, facing: a + Math.PI });
+  const hp = p.hp;
+  w.step({ ...idleInput(a), dodge: true, mx: -Math.cos(a), mz: -Math.sin(a) });
+  const seen = run(w, 10);
+  assert.ok(seen.includes('evade'));
+  assert.equal(p.hp, hp);
+  assert.ok(p.counter > 0);
+
+  // An early dodge, or one that was never in danger, earns nothing.
+  const other = arena();
+  const far = other.w.addEnemy('warden', 'tutorial', other.w.player.x + Math.cos(other.a) * 6, other.w.player.z + Math.sin(other.a) * 6);
+  Object.assign(far, { state: 'windup', attack: 'baton', dur: 0.7, t: 0.62, facing: other.a + Math.PI });
+  other.w.step({ ...idleInput(other.a), dodge: true, mx: -Math.cos(other.a), mz: -Math.sin(other.a) });
+  assert.ok(!run(other.w, 10).includes('evade'));
+});
+
+test('a lunge that already landed earns no counter, one dodged through does', () => {
+  const lunge = () => {
+    const { w, a } = arena();
+    const p = w.player;
+    const e = w.addEnemy('tender', 'tutorial', p.x + Math.cos(a) * 1.5, p.z + Math.sin(a) * 1.5);
+    Object.assign(e, { state: 'strike', attack: 'lunge', dur: 0.22, t: 0, facing: a + Math.PI, sx: e.x, sz: e.z, hitDone: false });
+    return { w, p, away: { ...idleInput(a), mx: -Math.cos(a), mz: -Math.sin(a) } };
+  };
+
+  const hit = lunge();
+  run(hit.w, 1);
+  assert.ok(hit.p.hp < 100, 'the lunge lands');
+  hit.w.step({ ...hit.away, dodge: true });
+  assert.ok(!run(hit.w, 30, hit.away).includes('evade'), 'dodging after the blow is too late');
+  assert.equal(hit.p.counter, 0);
+
+  const through = lunge();
+  through.w.step({ ...through.away, mx: -through.away.mx, mz: -through.away.mz, dodge: true });
+  assert.ok(run(through.w, 30).includes('evade'), 'rolling through the lunge counts');
+  assert.equal(through.p.hp, 100);
+});
+
+test('knockback is spread over several frames and covers its full distance', () => {
+  const { w, a } = arena();
+  const p = w.player;
+  const e = w.addEnemy('tender', 'tutorial', p.x + Math.cos(a) * 3, p.z + Math.sin(a) * 3);
+  e.state = 'stun';
+  e.dur = 100;
+  const start = { x: e.x, z: e.z };
+  w.damageEnemy(e, 1, 0, p.x, p.z, 0.9, true);
+  run(w, 1);
+  const first = Math.hypot(e.x - start.x, e.z - start.z);
+  assert.ok(first > 0.1 && first < 0.5, `moved ${first} in one step`);
+  run(w, 30);
+  assert.ok(Math.abs(Math.hypot(e.x - start.x, e.z - start.z) - 0.9) < 0.05);
+});
+
 for (const plan of [
   { route: 'charter', drain: 'keep', valve: 'split' },
   { route: 'underbank', drain: 'close', valve: 'lantern' },

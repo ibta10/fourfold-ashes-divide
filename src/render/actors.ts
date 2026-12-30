@@ -1,7 +1,7 @@
 // Procedural characters. Every model faces +x and is posed from simulation state each frame.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { SWING, type Enemy, type World } from '../sim/world.ts';
+import { PULL, REEL, SWING, type Enemy, type World } from '../sim/world.ts';
 import { charge } from '../sim/ledger.ts';
 
 type Geo = THREE.BufferGeometry;
@@ -66,8 +66,12 @@ function glow(r: Rig, parent: THREE.Object3D, geo: Geo, color: number, x: number
   return mesh;
 }
 
-function flash(r: Rig, amount: number) {
-  r.mat.emissive.setScalar(amount);
+type Tint = [r: number, g: number, b: number];
+const HIT: Tint = [1, 0.55, 0.3], PAIN: Tint = [1, 0.22, 0.16], WARN: Tint = [1, 0.28, 0.16];
+
+/** A brief glow over the whole model. Kept low so the shape stays readable under bloom. */
+function flash(r: Rig, amount: number, tint: Tint = HIT) {
+  r.mat.emissive.setRGB(tint[0] * amount, tint[1] * amount, tint[2] * amount);
 }
 
 const blob = (() => {
@@ -173,6 +177,7 @@ export class PlayerView {
     body.scale.set(p.dash ? 1.25 : 1, p.dash ? 0.82 : 1, p.dash ? 0.9 : 1);
     this.scarf.rotation.set(0, Math.sin(time * 7) * 0.22 * (0.3 + p.moving), -0.5 + p.moving * 0.45);
 
+    this.armR.position.x = 0;
     this.armR.rotation.set(0, -0.35, 0.05 - step * 0.2);
     this.armL.rotation.set(0, 0, step * 0.35);
     if (p.swing) {
@@ -180,7 +185,13 @@ export class PlayerView {
       const s = p.swing.t < wind ? 0 : Math.min(1, (p.swing.t - wind) / (rec * 0.45));
       const ease = 1 - (1 - s) ** 3;
       const w = Math.min(1, p.swing.t / wind);
-      if (p.swing.step === 2) {
+      if (p.swing.step === PULL.step) {
+        // Thrust out, catch, and haul back.
+        this.armR.position.x = s > 0 ? 0.55 - ease * 0.85 : -0.3 + w * 0.85;
+        this.armR.rotation.set(0, 0, s > 0 ? ease * 0.9 : 0.1);
+        this.armL.rotation.set(0, 0, s > 0 ? -0.7 * ease : 0.3);
+        body.rotation.z = s > 0 ? -0.45 + ease * 0.75 : -0.45 * w;
+      } else if (p.swing.step === 2) {
         this.armR.rotation.set(0, -0.1, s > 0 ? 1.9 - ease * 2.4 : w * 1.9);
         body.rotation.z = s > 0 ? -0.3 * ease : 0.15 * w;
       } else {
@@ -191,12 +202,31 @@ export class PlayerView {
     }
     if (p.cast) this.armL.rotation.set(0, -0.35, 1.45);
     if (p.siphoning) this.armL.rotation.set(0, 0, 1.2 + Math.sin(time * 30) * 0.05);
+    if (p.finisher > 0) {
+      // Reach in with the gauntlet and tear the core loose.
+      const t = 1 - p.finisher / 0.4;
+      const reach = t < 0.35 ? t / 0.35 : 1 - (t - 0.35) / 0.65;
+      root.rotation.y = -p.finishA;
+      this.armL.rotation.set(0, -0.4, 0.3 + reach * 1.3);
+      body.rotation.z = t < 0.35 ? -0.4 * reach : -0.4 + (t - 0.35) * 0.9;
+    }
+    if (p.clang > 0) {
+      const k = p.clang / 0.18;
+      this.armR.position.x -= 0.3 * k;
+      body.rotation.z += 0.18 * k;
+    }
+    if (p.flash > 0) {
+      const k = p.flash / 0.25;
+      const from = p.hurtA - p.facing;
+      body.rotation.z -= Math.cos(from) * 0.34 * k;
+      body.rotation.x += Math.sin(from) * 0.34 * k;
+    }
 
     PlayerView.chargeColor(world, this.core.color);
     const level = charge(world.ledger) / world.capacity();
     (this.halo.material as THREE.SpriteMaterial).color.copy(this.core.color);
     this.halo.scale.setScalar(0.25 + level * 0.9 + (p.siphoning ? 0.5 : 0) + (p.cast ? 0.8 : 0));
-    flash(this.r, p.flash > 0 ? p.flash * 3 : 0);
+    flash(this.r, p.flash > 0 ? p.flash * 2 : 0, PAIN);
     root.visible = !(p.iframes > 0 && !p.dash && p.flash <= 0 && Math.floor(time * 22) % 2 === 0 && p.sinceHurt < 0.5);
   }
 }
@@ -269,22 +299,98 @@ export class PersonView {
 export abstract class EnemyView {
   readonly r = rig();
   protected gait = 0;
+  /** Seconds a body stays before it starts to fade, and how long the fade takes. */
+  protected linger = 2.2;
+  protected fadeFor = 0.7;
+  private glint: THREE.Sprite | null = null;
+  private faded = false;
+  private fall: { x: number; z: number; facing: number } | null = null;
   abstract pose(e: Enemy, time: number, dt: number): void;
+
+  addGlint(map: THREE.Texture, height: number) {
+    this.glint = new THREE.Sprite(new THREE.SpriteMaterial({ map, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending }));
+    this.glint.position.y = height;
+    this.glint.renderOrder = 7;
+    this.glint.visible = false;
+    this.r.root.add(this.glint);
+  }
 
   update(e: Enemy, time: number, dt: number) {
     this.r.root.position.set(e.x, 0, e.z);
     this.r.root.rotation.y = -e.facing;
     this.gait += dt * 12 * e.moving;
-    this.r.body.position.set(0, 0, 0);
-    this.r.body.rotation.set(0, 0, 0);
-    this.r.body.scale.setScalar(1);
+    const body = this.r.body;
+    body.position.set(0, 0, 0);
+    body.rotation.set(0, 0, 0);
+    body.scale.setScalar(1);
     this.pose(e, time, dt);
     const reeling = e.state === 'stagger' || e.state === 'stun';
     if (reeling) {
-      this.r.body.rotation.z = 0.22 + Math.sin(time * 9) * 0.06;
-      this.r.body.rotation.x = Math.sin(time * 6) * 0.1;
+      body.rotation.z = 0.22 + Math.sin(time * 9) * 0.06;
+      body.rotation.x = Math.sin(time * 6) * 0.1;
     }
-    flash(this.r, e.flash > 0 ? e.flash * 7 : e.state === 'windup' && Math.floor(e.t * 16) % 2 === 0 && e.t > e.dur * 0.65 ? 0.22 : 0);
+    if (e.reel > 0) {
+      // Rock away from the blow and squash, sharpest on the first frame.
+      const k = (e.reel / REEL) ** 2;
+      const from = e.hurtA - e.facing;
+      const boss = e.kind === 'stoker';
+      const tilt = (boss ? 0.06 : e.heavy ? 0.55 : 0.3) * k;
+      const squash = (boss ? 0.03 : 0.15) * k;
+      body.rotation.z -= Math.cos(from) * tilt;
+      body.rotation.x += Math.sin(from) * tilt;
+      body.scale.set(body.scale.x * (1 + squash * 0.6), body.scale.y * (1 - squash), body.scale.z * (1 + squash * 0.6));
+    }
+    // The aim locks at 65% of the wind-up. The glint marks that moment: move now.
+    const age = e.state === 'windup' ? e.t - e.dur * 0.65 : -1;
+    if (this.glint) {
+      const size = age < 0 ? 0 : age < 0.08 ? age / 0.08 : Math.max(0, 1 - (age - 0.08) / 0.22);
+      this.glint.visible = size > 0;
+      this.glint.scale.setScalar((e.kind === 'stoker' ? 2.6 : 1.25) * (0.35 + size));
+      (this.glint.material as THREE.SpriteMaterial).rotation = age * 4;
+    }
+    const blink = e.state === 'windup' && e.t > e.dur * 0.65 && Math.floor(e.t * 16) % 2 === 0;
+    if (e.flash > 0) flash(this.r, e.flash * 1.1);
+    else flash(this.r, blink ? 0.16 : 0, WARN);
+  }
+
+  /** Play out a death, `t` seconds after the blow. Returns false once the body can be removed. */
+  die(t: number, blow: number): boolean {
+    const root = this.r.root;
+    this.fall ??= { x: root.position.x, z: root.position.z, facing: -root.rotation.y };
+    if (this.glint) this.glint.visible = false;
+    const slide = this.slide * (1 - (1 - Math.min(1, t / 0.3)) ** 2);
+    root.position.set(this.fall.x + Math.cos(blow) * slide, 0, this.fall.z + Math.sin(blow) * slide);
+    this.collapse(t, blow - this.fall.facing);
+    flash(this.r, t < 0.1 ? 0.35 : 0);
+    const gone = (t - this.linger) / this.fadeFor;
+    if (gone > 0) this.fade(1 - Math.min(1, gone));
+    return gone < 1;
+  }
+
+  protected slide = 0.6;
+
+  /** People topple away from the blow and lie where they fall. */
+  protected collapse(t: number, from: number) {
+    const k = Math.min(1, t / 0.4);
+    const ease = k * k;
+    this.r.body.rotation.set(Math.sin(from) * 1.5 * ease, 0, -Math.cos(from) * 1.5 * ease);
+    this.r.body.position.set(0, Math.sin(k * Math.PI) * 0.25 + ease * 0.22, 0);
+    this.r.body.scale.setScalar(1);
+  }
+
+  private fade(opacity: number) {
+    this.r.root.traverse((o) => {
+      if (!(o instanceof THREE.Mesh || o instanceof THREE.Sprite)) return;
+      // The ground blob shares one material between all characters, so shrink it instead.
+      if (o instanceof THREE.Mesh && o.geometry.type === 'CircleGeometry') return void o.scale.setScalar(0.6 * opacity);
+      const m = o.material as THREE.Material;
+      if (!this.faded) {
+        m.transparent = true;
+        m.needsUpdate = true;
+      }
+      m.opacity = opacity;
+    });
+    this.faded = true;
   }
 }
 
@@ -293,6 +399,8 @@ class TenderView extends EnemyView {
   private claws: THREE.Group[] = [];
   private core: THREE.Mesh;
   private halo: THREE.Sprite;
+  private lit: THREE.Color[] | null = null;
+  protected linger = 1.2;
 
   constructor(glowTex: THREE.Texture) {
     super();
@@ -349,6 +457,19 @@ class TenderView extends EnemyView {
     this.core.scale.setScalar(reeling ? 1.35 : 1 + k * 0.4);
     this.halo.scale.setScalar(pulse);
   }
+
+  protected collapse(t: number, from: number) {
+    const k = Math.min(1, t / 0.24);
+    const bounce = k < 1 ? 0 : Math.max(0, Math.sin(Math.min(1, (t - 0.24) / 0.2) * Math.PI)) * 0.1;
+    this.r.body.position.set(0, -0.42 * k * k + bounce, 0);
+    this.r.body.rotation.set(Math.sin(from) * 0.35 * k, 0, -Math.cos(from) * 0.35 * k);
+    this.r.body.scale.setScalar(1);
+    this.legs.forEach((l, i) => (l.rotation.x = (i < 2 ? 1 : -1) * 1.05 * k));
+    this.core.scale.setScalar(Math.max(0.01, 1 - t * 1.6));
+    this.halo.scale.setScalar(Math.max(0, 1.6 - t * 5));
+    const lit = (this.lit ??= this.r.glows.map((m) => m.color.clone()));
+    this.r.glows.forEach((m, i) => m.color.copy(lit[i]).multiplyScalar(Math.max(0.05, 1 - Math.max(0, t - 0.3) * 1.6)));
+  }
 }
 
 class WardenView extends EnemyView {
@@ -398,8 +519,9 @@ class WardenView extends EnemyView {
     this.baton.rotation.set(0, -0.3, k * 2.1);
     if (e.state === 'strike' || e.state === 'recover') this.baton.rotation.set(0, 0.6, e.state === 'strike' ? -0.3 : -0.2);
     const open = e.shieldDown > 0 || e.state === 'stagger' || e.state === 'stun';
-    this.shield.position.set(open ? 0.15 : 0.56, open ? 0.55 : 1.02, open ? -0.75 : -0.16);
-    this.shield.rotation.set(open ? -0.7 : 0, open ? 1.0 : 0, 0);
+    const jolt = e.block / 0.2;
+    this.shield.position.set((open ? 0.15 : 0.56) - jolt * 0.22, open ? 0.55 : 1.02, open ? -0.75 : -0.16);
+    this.shield.rotation.set(open ? -0.7 : 0, open ? 1.0 : 0, Math.sin(jolt * 14) * jolt * 0.16);
   }
 }
 
@@ -449,12 +571,16 @@ class StokerView extends EnemyView {
   private arms: THREE.Group[] = [];
   private maw: THREE.MeshBasicMaterial;
   private halo: THREE.Sprite;
+  protected linger = 5;
+  protected fadeFor = 1.5;
+  protected slide = 0;
 
   constructor(glowTex: THREE.Texture) {
     super();
     const { r } = this;
     const iron = 0x4d4a58, copper = 0xa8603a, brass = 0xc69a52;
     r.root.add(blob(1.9));
+    r.root.userData.vents = true;
     const parts = [
       paint(Cyl(1.15, 1.3, 1.9, 18), iron, 0, 2.15, 0),
       paint(Dome(1.15), iron, 0, 3.1, 0),
@@ -522,17 +648,32 @@ class StokerView extends EnemyView {
     (this.halo.material as THREE.SpriteMaterial).color.setHex(hot);
     this.halo.scale.setScalar(1.8 + e.phase * 0.5 + k * 1.4 + Math.sin(time * 12) * 0.12);
   }
+
+  protected collapse(t: number) {
+    const k = Math.min(1, t / 1.6) ** 2;
+    const shudder = Math.max(0, 1 - t / 1.4);
+    this.r.body.position.set(Math.sin(t * 47) * 0.09 * shudder, -0.85 * k, Math.sin(t * 31) * 0.05 * shudder);
+    this.r.body.rotation.set(0.24 * k, 0, -0.45 * k);
+    this.r.body.scale.setScalar(1);
+    this.arms.forEach((a, i) => {
+      a.rotation.z = -0.1 - 0.55 * k;
+      a.rotation.x = (i ? -0.35 : 0.35) * k;
+    });
+    this.legs.forEach((l, i) => (l.rotation.x = (i ? -0.7 : 0.7) * k));
+    this.maw.color.setRGB(1, 0.2, 0.05).multiplyScalar(Math.max(0.04, 1 - t / 2.2) * (shudder > 0 && Math.sin(t * 26) > 0 ? 1.4 : 1));
+    this.halo.scale.setScalar(Math.max(0, 3 - t * 1.8));
+  }
 }
 
-export function makeEnemyView(kind: Enemy['kind'], glowTex: THREE.Texture): EnemyView {
-  if (kind === 'tender') return new TenderView(glowTex);
-  if (kind === 'warden') return new WardenView();
-  if (kind === 'sapper') return new SapperView();
-  return new StokerView(glowTex);
+export function makeEnemyView(kind: Enemy['kind'], glowTex: THREE.Texture, starTex: THREE.Texture): EnemyView {
+  const view = kind === 'tender' ? new TenderView(glowTex) : kind === 'warden' ? new WardenView() : kind === 'sapper' ? new SapperView() : new StokerView(glowTex);
+  view.addGlint(starTex, { tender: 1.6, warden: 2.5, sapper: 2.05, stoker: 4.6 }[kind]);
+  return view;
 }
 
 export function disposeView(root: THREE.Object3D) {
   root.traverse((o) => {
+    if (o instanceof THREE.Sprite) o.material.dispose();
     if (o instanceof THREE.Mesh && o.geometry.type !== 'CircleGeometry') {
       o.geometry.dispose();
       (o.material as THREE.Material).dispose();
