@@ -23,6 +23,7 @@ Build the game (below) and open `dist/index.html` in a desktop browser with WebG
 | Strike (three-hit combo) | Left click or J | X | Strike |
 | Gauntlet burst | Right click, Q or K | Y | Burst |
 | Dodge | Space, Shift or L | A | Dodge |
+| Hook pull | Strike just after a dodge | X just after A | Strike just after Dodge |
 | Talk, use, finish a reeling enemy | E or F | RB | Use |
 | Draw from a district main | Hold E or F | Hold RB | Hold Use |
 | Pause | Esc or P | Start | Pause button |
@@ -41,6 +42,7 @@ npm run check      # type check
 npm test           # simulation tests, including two scripted playthroughs
 python3 tests/smoke.py shots/      # plays the chapter in Chromium and saves screenshots
 python3 tests/audio_check.py       # checks the level of every sound
+python3 tests/combat.py shots/     # steps single frames to check moves and effects
 ```
 
 ## Documents

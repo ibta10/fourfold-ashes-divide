@@ -52,12 +52,16 @@ With the drain open and nothing drawn, an even split leaves both districts at 15
 | Valve hook, three hits | 12, 13 and 24 damage |
 | Gauntlet burst | 30 damage, range 6.8, narrow cone, drops a Warden's guard for 4 seconds |
 | Dodge | 30 stamina, 0.26 seconds untouchable |
+| Hook pull | A fresh strike during a dodge or within a quarter second after it. 14 damage. Drags enemies in, opens a Warden's guard for 2.5 seconds and stops a tender's or sapper's wind-up. The Stoker takes the damage but does not move |
+| Counter | Dodge within 0.35 seconds of an attack that would have caught you, either out of it or through it. For 0.7 seconds the next hook pull does half again as much damage and twice the stagger pressure |
 | Stagger | Enough pressure on an enemy staggers it. It then takes 40% more damage, and any enemy but the Stoker can be finished with E |
 | Steam valves | A hit valve stuns and damages everything within 4.4, including you if you stand close. 11 second cooldown |
 
 Health is 100 and returns slowly out of combat. Stamina is 100 and returns at 34 a second.
 
-Attacks show a red-orange mark on the ground before they land. Only a few enemies may attack at once.
+Attacks show a red-orange mark on the ground before they land. Each kind has its own sound cue. When the aim locks, a glint flashes over the attacker, and that is the moment to move. Only a few enemies may attack at once.
+
+Hurt enemies show two bars: health, and the pressure that builds towards a stagger.
 
 | Enemy | Health | Damage | Behaviour |
 |---|---|---|---|
