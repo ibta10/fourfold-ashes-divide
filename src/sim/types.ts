@@ -28,7 +28,7 @@ export const idleInput = (aim = 0): InputFrame => ({
 export type SimEvent =
   | { t: 'swing'; x: number; z: number; aim: number; step: number }
   | { t: 'hit'; x: number; z: number; amount: number; who: 'enemy' | 'player' | 'shield'; heavy: boolean }
-  | { t: 'discharge'; x: number; z: number; aim: number; range: number }
+  | { t: 'discharge'; x: number; z: number; aim: number; range: number; tone: ChargeSource }
   | { t: 'dodge'; x: number; z: number }
   | { t: 'siphon'; x: number; z: number; district: District }
   | { t: 'rupture'; x: number; z: number; radius: number }
@@ -39,6 +39,7 @@ export type SimEvent =
   | { t: 'core'; x: number; z: number }
   | { t: 'stagger'; x: number; z: number }
   | { t: 'door' }
+  | { t: 'stir' }
   | { t: 'toast'; text: string }
   | { t: 'dialogue'; node: string }
   | { t: 'puzzle' }
