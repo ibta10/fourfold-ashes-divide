@@ -1,10 +1,7 @@
 // Everything drawn with HTML: instruments, speech, decision plates and the title screen.
-import { PAGES, epilogue } from '../content/lore.ts';
 import { ENEMIES, UPGRADES } from '../content/stats.ts';
-import { hasNews, objectiveTargets } from '../sim/guide.ts';
 import { charge, forecast } from '../sim/ledger.ts';
 import { COLS, FEED_COST, INLET, OUTLET, flow, mask, newPuzzle, type Pipe } from '../sim/puzzle.ts';
-import { objective, sideQuests } from '../sim/story.ts';
 import { TILE, type Allocation, type Difficulty, type UpgradeId } from '../sim/types.ts';
 import type { World } from '../sim/world.ts';
 import type { Quality } from '../render/renderer.ts';
@@ -87,8 +84,8 @@ export class UI {
       this.text(`p-${d}`, `${left}`);
     }
     this.text('zone', world.zone);
-    this.text('objective', objective(world.story));
-    const side = sideQuests(world.story);
+    this.text('objective', world.chapter.objective(world));
+    const side = world.chapter.sideQuests(world);
     this.set('side', 'h', side.join('|'), (n) => n.replaceChildren(...side.map((s) => el('li', {}, s))));
     const boss = world.boss();
     this.set('boss', 'v', boss ? '1' : '0', (n) => (n.hidden = !boss));
@@ -141,12 +138,12 @@ export class UI {
       x.arc((wx / TILE) * s, (wz / TILE) * s, r, 0, Math.PI * 2);
       x.fill();
     };
-    for (const ch of ['C', 'T', 'F', 'M', 'W']) {
+    for (const ch of Object.keys(world.chapter.npcs)) {
       const m = world.marker(ch);
-      dot(m.x, m.z, 3, hasNews(world, ch) ? '#ffd36a' : '#9c8a62');
+      dot(m.x, m.z, 3, world.chapter.hasNews(world, ch) ? '#ffd36a' : '#9c8a62');
     }
     for (const e of world.enemies) dot(e.x, e.z, e.kind === 'stoker' ? 6 : 3, '#ff4a38');
-    for (const t of objectiveTargets(world)) {
+    for (const t of world.chapter.targets(world)) {
       x.strokeStyle = '#ffd36a';
       x.lineWidth = 2;
       x.beginPath();
@@ -173,7 +170,7 @@ export class UI {
     while (box.children.length < hurt.length) box.append(el('div', { class: 'foe' }, el('div', {}, el('i')), el('div', {}, el('i'))));
     [...box.children].forEach((node, i) => {
       const n = node as HTMLElement, e = hurt[i];
-      const at = e && project(e.x, { tender: 1.75, warden: 2.6, sapper: 2.15, stoker: 0 }[e.kind], e.z);
+      const at = e && project(e.x, { tender: 1.75, warden: 2.6, sapper: 2.15, stoker: 0, borer: 1.6, sounder: 0 }[e.kind], e.z);
       n.hidden = !at?.visible;
       if (!at?.visible) return;
       const down = e.state === 'stagger';
@@ -377,20 +374,21 @@ export class UI {
       }
       case 'journal': {
         const l = world.ledger;
+        const pages = world.chapter.pages;
         panel.append(
           h('Journal'),
-          p(objective(world.story)),
-          ...sideQuests(world.story).map((q) => p(q)),
+          p(world.chapter.objective(world)),
+          ...world.chapter.sideQuests(world).map((q) => p(q)),
           el('h3', {}, 'Your ledger tonight'),
           p(`Drawn from the Lantern main: ${Math.round(l.drawn.lantern)}. Drawn from the Underbank main: ${Math.round(l.drawn.underbank)}. Cores taken: ${l.cores}.`),
-          el('h3', {}, `Pages found: ${world.story.pages.length} of ${PAGES.length}`),
-          ...PAGES.filter((pg) => world.story.pages.includes(pg.id)).flatMap((pg) => [p(pg.title), p(pg.text, 'paper')]),
+          el('h3', {}, `Pages found: ${pages.filter((pg) => world.story.pages.includes(pg.id)).length} of ${pages.length}`),
+          ...pages.filter((pg) => world.story.pages.includes(pg.id)).flatMap((pg) => [p(pg.title), p(pg.text, 'paper')]),
           row(this.button('Back', done)),
         );
         break;
       }
       case 'page': {
-        const pg = PAGES.find((x) => x.id === arg)!;
+        const pg = world.chapter.pages.find((x) => x.id === arg)!;
         this.actions.sound('page');
         panel.append(h(pg.title), p(pg.text, 'paper'), row(this.button('Put it away', () => this.close())));
         break;
@@ -400,7 +398,7 @@ export class UI {
         break;
       case 'bench': {
         const wares = el('div', { class: 'wares' });
-        for (const id of Object.keys(UPGRADES) as UpgradeId[]) {
+        for (const id of world.chapter.bench.items) {
           const u = UPGRADES[id], owned = world.story.upgrades.includes(id);
           wares.append(el('div', { class: 'ware' },
             el('strong', {}, u.name),
@@ -414,7 +412,7 @@ export class UI {
             }, 'btn', owned || world.story.salvage < u.cost),
           ));
         }
-        panel.append(h('Nan Ferro\u2019s bench'), p(`You have ${world.story.salvage} salvage.`), wares, row(this.button('Step back', () => this.close())));
+        panel.append(h(world.chapter.bench.title), p(`You have ${world.story.salvage} salvage.`), wares, row(this.button('Step back', () => this.close())));
         break;
       }
       case 'valve':
@@ -424,7 +422,7 @@ export class UI {
         panel.append(h('The cold takes you'), p('The night is still young. You can try that again.'), row(this.button('Retry from checkpoint', () => { this.close(false); this.actions.retry(); }), this.button('Quit to title', () => { this.close(false); this.actions.quit(); }, 'btn quiet')));
         break;
       case 'epilogue': {
-        const end = epilogue(world.story, world.ledger);
+        const end = world.chapter.epilogue(world);
         const mins = Math.floor(world.time / 60), secs = Math.floor(world.time % 60);
         const lines = end.lines.map((line, i) => {
           const n = p(line, 'fade');
@@ -434,8 +432,8 @@ export class UI {
         panel.append(
           h(end.title),
           ...lines,
-          el('h3', {}, 'End of Chapter 1'),
-          p(`Time ${mins}:${String(secs).padStart(2, '0')}. Pages found ${world.story.pages.length} of ${PAGES.length}. The valve can be turned other ways.`),
+          el('h3', {}, `End of Chapter ${world.chapter.id}`),
+          p(`Time ${mins}:${String(secs).padStart(2, '0')}. Pages found ${world.chapter.pages.filter((pg) => world.story.pages.includes(pg.id)).length} of ${world.chapter.pages.length}. The valve can be turned other ways.`),
           row(this.button('Return to title', () => { this.close(false); this.actions.quit(); })),
         );
         break;

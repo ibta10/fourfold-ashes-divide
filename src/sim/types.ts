@@ -2,13 +2,17 @@ export const TILE = 2;
 export const TICK = 1 / 60;
 
 export type District = 'lantern' | 'underbank';
-export type ChargeSource = District | 'clean';
-export type Faction = 'charter' | 'underbank' | 'hush';
-export type EnemyKind = 'tender' | 'warden' | 'sapper' | 'stoker';
+/** 'deep' is fire taken straight from the sleeper, through a breath vent. */
+export type ChargeSource = District | 'clean' | 'deep';
+export type Faction = 'charter' | 'underbank' | 'hush' | 'gleaner';
+export type EnemyKind = 'tender' | 'warden' | 'sapper' | 'stoker' | 'borer' | 'sounder';
+export type ChapterId = 1 | 2;
+/** What the player does with the Long Line at the end of Chapter 2. */
+export type Verdict = 'sink' | 'cut' | 'keepers';
 export type Difficulty = 'story' | 'standard' | 'hard';
 export type Route = 'charter' | 'underbank';
 export type Allocation = 'lantern' | 'underbank' | 'split';
-export type UpgradeId = 'coil' | 'hook' | 'bellows' | 'cell';
+export type UpgradeId = 'coil' | 'hook' | 'bellows' | 'cell' | 'reed' | 'barb' | 'coat';
 
 export interface InputFrame {
   mx: number;
@@ -35,7 +39,7 @@ export type SimEvent =
   | { t: 'hooked'; x: number; z: number; tx: number; tz: number; counter: boolean }
   | { t: 'discharge'; x: number; z: number; aim: number; range: number; tone: ChargeSource }
   | { t: 'dodge'; x: number; z: number }
-  | { t: 'siphon'; x: number; z: number; district: District }
+  | { t: 'siphon'; x: number; z: number; source: District | 'deep' }
   | { t: 'rupture'; x: number; z: number; radius: number }
   | { t: 'flask'; x: number; z: number }
   | { t: 'explode'; x: number; z: number; radius: number }
@@ -49,6 +53,13 @@ export type SimEvent =
   | { t: 'dialogue'; node: string }
   | { t: 'puzzle' }
   | { t: 'greatValve' }
+  | { t: 'boreChoice' }
+  | { t: 'breath'; out: boolean }
+  | { t: 'burrow'; x: number; z: number }
+  | { t: 'erupt'; x: number; z: number; radius: number }
+  | { t: 'scald'; x: number; z: number }
+  | { t: 'rockfall'; x: number; z: number; radius: number }
+  | { t: 'tremor' }
   | { t: 'bench' }
   | { t: 'page'; id: string }
   | { t: 'checkpoint' }

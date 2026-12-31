@@ -731,6 +731,20 @@ export class Level {
     this.eye.scale.y = 0.04 + this.eyeOpen * 0.96;
   }
 
+  dispose() {
+    this.group.traverse((o) => {
+      if (o instanceof THREE.InstancedMesh) o.dispose();
+      const m = o as THREE.Mesh;
+      // Every sprite shares one built-in geometry, so only meshes own theirs.
+      if (o instanceof THREE.Mesh) m.geometry.dispose();
+      for (const mat of [m.material].flat()) {
+        if (!mat) continue;
+        for (const v of Object.values(mat)) if (v instanceof THREE.Texture) v.dispose();
+        mat.dispose();
+      }
+    });
+  }
+
   lightPower(l: LightSource): number {
     return l.area === 'works' || l.area === 'deep' ? 1 : 0.2 + 0.8 * this.power[l.area];
   }

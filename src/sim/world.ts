@@ -1,23 +1,23 @@
 // The simulation. Fixed timestep, no DOM, no rendering: it can run headless in tests.
-import { MAP_ROWS, SPAWN_REGIONS, ZONES, districtAt, type SpawnGroup } from '../content/map.ts';
+import { CHAPTERS } from '../chapters/index.ts';
+import type { Chapter, Interaction } from '../chapters/chapter.ts';
 import { DIFFICULTY, ENEMIES, UPGRADES } from '../content/stats.ts';
-import { NODES, entryNode } from '../content/dialogue.ts';
-import { PAGES } from '../content/lore.ts';
 import { Grid, type Marker } from './grid.ts';
-import { addClean, gift, newLedger, siphon, spend, type Ledger } from './ledger.ts';
+import { addClean, drawDeep, gift, newLedger, siphon, spend, type Ledger } from './ledger.ts';
+import { angleDiff } from './math.ts';
 import { newStory, type Choice, type DialogueNode, type StoryCtx, type StoryState } from './story.ts';
 import { FEED_COST, flow, newPuzzle, type Pipe } from './puzzle.ts';
 import { alert, interrupt, updateEnemy } from './ai.ts';
 import {
   TICK, TILE,
-  type Allocation, type ChargeSource, type Difficulty, type District, type EnemyKind, type InputFrame, type Route, type SimEvent, type UpgradeId,
+  type Allocation, type ChapterId, type ChargeSource, type Difficulty, type District, type EnemyKind, type InputFrame, type Route, type SimEvent, type UpgradeId,
 } from './types.ts';
 
 export type EnemyState = 'idle' | 'chase' | 'windup' | 'strike' | 'recover' | 'stagger' | 'stun';
 export type AttackKind = 'lunge' | 'baton' | 'flask' | 'slam' | 'charge';
 
 export interface Enemy {
-  id: number; kind: EnemyKind; group: SpawnGroup;
+  id: number; kind: EnemyKind; group: string;
   x: number; z: number; r: number; facing: number;
   hp: number; maxHp: number;
   state: EnemyState; t: number; dur: number;
@@ -38,7 +38,7 @@ export interface Player {
   queued: boolean; combo: number; comboWindow: number;
   dash: { t: number; dx: number; dz: number } | null; dashCd: number;
   cast: { t: number; aim: number; fired: boolean; tone: ChargeSource } | null;
-  siphoning: District | null;
+  siphoning: District | 'deep' | null;
   /** Seconds since the last dodge began, and where it began. */
   dodgeT: number; fromX: number; fromZ: number;
   /** Time left to turn a fresh strike into a hook pull: after any dodge, or after a last-moment one. */
@@ -53,8 +53,20 @@ export interface Valve { x: number; z: number; cd: number }
 export interface Target { label: string; x: number; z: number; act: () => void }
 
 export interface SaveData {
-  v: 1; difficulty: Difficulty; time: number; x: number; z: number; hp: number;
-  story: StoryState; ledger: Ledger; spawned: SpawnGroup[]; puzzle: Pipe[];
+  v: 2; chapter: ChapterId; difficulty: Difficulty; time: number; x: number; z: number; hp: number;
+  story: StoryState; ledger: Ledger; spawned: string[]; puzzle: Pipe[];
+}
+
+export const saveFinished = (s: SaveData) => (s.chapter === 1 ? s.story.ending !== null : s.story.verdict !== null);
+
+/** Version 1 saves come from the game when it had only Chapter 1. */
+export function migrate(data: SaveData | (Omit<SaveData, 'v' | 'chapter'> & { v: 1 })): SaveData | null {
+  if (data.v === 2) return data;
+  if (data.v !== 1) return null;
+  const d = structuredClone(data);
+  const ledger = { ...d.ledger, held: { ...d.ledger.held, deep: 0 }, deep: 0, wake: 0 };
+  const story = { ...d.story, rep: { ...d.story.rep, gleaner: 0 }, verdict: null, past: null };
+  return { ...d, v: 2, chapter: 1, ledger, story };
 }
 
 export const MAX_HP = 100;
@@ -64,14 +76,11 @@ export const PULL = { step: 3, range: 3.1, half: 0.75, damage: 14, poise: 20, dr
 /** A dodge started this recently counts as slipping an attack. */
 export const EVADE_WINDOW = 0.35;
 export const REEL = 0.22;
-export const angleDiff = (a: number, b: number) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
-
-const NAMES: Record<string, string> = {
-  C: 'Magistrate Carrow', T: 'Foreman Tamm', F: 'Nan Ferro', M: 'Bette', W: 'Warden Cass', I: 'Brother Ilex', D: 'Brother Ilex',
-};
+export { angleDiff };
 
 export class World implements StoryCtx {
-  readonly grid = new Grid(MAP_ROWS);
+  readonly chapter: Chapter;
+  readonly grid: Grid;
   readonly valves: Valve[];
   player: Player;
   enemies: Enemy[] = [];
@@ -83,7 +92,7 @@ export class World implements StoryCtx {
   events: SimEvent[] = [];
   difficulty: Difficulty;
   dialogue: string | null = null;
-  spawned = new Set<SpawnGroup>();
+  spawned = new Set<string>();
   checkpoint: SaveData | null = null;
   time = 0;
   dead = false;
@@ -92,8 +101,10 @@ export class World implements StoryCtx {
   private seed = 20261229;
   private hintCd = 0;
 
-  constructor(difficulty: Difficulty = 'standard') {
+  constructor(difficulty: Difficulty = 'standard', chapter: ChapterId = 1) {
     this.difficulty = difficulty;
+    this.chapter = CHAPTERS[chapter];
+    this.grid = new Grid(this.chapter.rows);
     this.valves = this.grid.markers.filter((m) => m.ch === 'V').map((m) => ({ x: m.x, z: m.z, cd: 0 }));
     const start = this.marker('X');
     this.player = {
@@ -120,7 +131,7 @@ export class World implements StoryCtx {
   capacity() { return this.story.upgrades.includes('cell') ? 130 : 100; }
   dischargeCost() { return this.story.upgrades.includes('coil') ? 18 : 25; }
   inCombat() { return this.enemies.some((e) => e.state !== 'idle'); }
-  boss() { return this.enemies.find((e) => e.kind === 'stoker'); }
+  boss() { return this.enemies.find((e) => ENEMIES[e.kind].boss); }
 
   // ---------------------------------------------------------------- step
 
@@ -129,6 +140,7 @@ export class World implements StoryCtx {
     this.time += dt;
     this.hintCd -= dt;
     this.updatePlayer(input, dt);
+    this.chapter.update(this, input.siphon && !this.player.swing && !this.player.cast, dt);
     this.updateZone();
     this.triggers();
     for (const e of [...this.enemies]) if (this.enemies.includes(e)) updateEnemy(this, e, dt);
@@ -306,7 +318,7 @@ export class World implements StoryCtx {
       if (!this.enemies.includes(e)) continue;
       const d = Math.hypot(e.x - p.x, e.z - p.z) || 0.001;
       this.emit({ t: 'hooked', x: p.x, z: p.z, tx: e.x, tz: e.z, counter });
-      if (e.kind === 'stoker') continue; // far too heavy to move
+      if (ENEMIES[e.kind].boss) continue; // far too heavy to move
       const drag = Math.min(PULL.drag, Math.max(0, d - (p.r + e.r + 0.25)));
       e.pushX = ((p.x - e.x) / d) * drag;
       e.pushZ = ((p.z - e.z) / d) * drag;
@@ -346,8 +358,9 @@ export class World implements StoryCtx {
     this.emit({ t: 'rupture', x: v.x, z: v.z, radius: 4.4 });
     for (const e of [...this.enemies]) {
       if (Math.hypot(e.x - v.x, e.z - v.z) > 4.4 + e.r) continue;
-      if (e.kind !== 'stoker') { e.state = 'stun'; e.t = 0; e.dur = 1.6; alert(this, e); }
-      this.damageEnemy(e, 24, e.kind === 'stoker' ? 75 : 0, v.x, v.z, 1, true);
+      const boss = ENEMIES[e.kind].boss;
+      if (!boss) { e.state = 'stun'; e.t = 0; e.dur = 1.6; alert(this, e); }
+      this.damageEnemy(e, 24, boss ? 75 : 0, v.x, v.z, 1, true);
     }
     if (Math.hypot(this.player.x - v.x, this.player.z - v.z) < 2.3) this.damagePlayer(8, v.x, v.z);
   }
@@ -360,7 +373,7 @@ export class World implements StoryCtx {
     if (e.poise >= ENEMIES[e.kind].poise) {
       e.state = 'stagger';
       e.t = 0;
-      e.dur = e.kind === 'stoker' ? 2.8 : 2.4;
+      e.dur = ENEMIES[e.kind].boss ? 2.8 : 2.4;
       e.poise = 0;
       this.emit({ t: 'stagger', x: e.x, z: e.z });
     }
@@ -375,7 +388,7 @@ export class World implements StoryCtx {
     e.hurtA = Math.atan2(e.z - fz, e.x - fx);
     alert(this, e);
     this.emit({ t: 'hit', x: e.x, z: e.z, amount: Math.round(amount), who: 'enemy', heavy, angle: e.hurtA });
-    if (knock && e.kind !== 'stoker') {
+    if (knock && !ENEMIES[e.kind].boss) {
       e.pushX = Math.cos(e.hurtA) * knock;
       e.pushZ = Math.sin(e.hurtA) * knock;
     }
@@ -389,13 +402,12 @@ export class World implements StoryCtx {
     this.enemies.splice(i, 1);
     this.story.salvage += ENEMIES[e.kind].salvage;
     this.emit({ t: 'death', x: e.x, z: e.z, kind: e.kind, id: e.id, angle: e.hurtA });
-    if (e.kind === 'stoker') {
+    if (ENEMIES[e.kind].boss) {
       addClean(this.ledger, 30, this.capacity());
       this.ledger.cores++;
-      this.story.flags.boss_dead = true;
       this.emit({ t: 'bossDead' });
-      this.toast('The Stoker\u2019s core drops into your gauntlet. The pump goes quiet.');
     }
+    this.chapter.defeated(this, e);
   }
 
   /** Staggered machines give up a clean core; staggered people are knocked out. */
@@ -495,17 +507,17 @@ export class World implements StoryCtx {
 
   // ---------------------------------------------------------------- world
 
-  spawn(group: SpawnGroup) {
+  spawn(group: string) {
     this.spawned.add(group);
-    const [x0, z0, x1, z1] = SPAWN_REGIONS[group];
-    const kinds: Record<string, EnemyKind> = { t: 'tender', w: 'warden', s: 'sapper', B: 'stoker' };
+    const [x0, z0, x1, z1] = this.chapter.spawnRegions[group];
     for (const m of this.grid.markers) {
-      if (!kinds[m.ch] || m.tx < x0 || m.tx > x1 || m.tz < z0 || m.tz > z1) continue;
-      this.addEnemy(kinds[m.ch], group, m.x, m.z);
+      if (m.tx < x0 || m.tx > x1 || m.tz < z0 || m.tz > z1) continue;
+      const kind = this.chapter.spawns(this, m.ch);
+      if (kind) this.addEnemy(kind, group, m.x, m.z);
     }
   }
 
-  addEnemy(kind: EnemyKind, group: SpawnGroup, x: number, z: number): Enemy {
+  addEnemy(kind: EnemyKind, group: string, x: number, z: number): Enemy {
     const s = ENEMIES[kind];
     const e: Enemy = {
       id: this.nextId++, kind, group, x, z, r: s.r, facing: Math.PI / 2, hp: s.hp, maxHp: s.hp,
@@ -520,34 +532,24 @@ export class World implements StoryCtx {
 
   private updateZone() {
     const tx = Math.floor(this.player.x / TILE), tz = Math.floor(this.player.z / TILE);
-    const z = ZONES.find(({ rect: [x0, z0, x1, z1] }) => tx >= x0 && tx <= x1 && tz >= z0 && tz <= z1);
+    const z = this.zoneAt(tx, tz);
     if (z && z.name !== this.zone) {
       this.zone = z.name;
       if (!this.inCombat()) this.saveCheckpoint();
     }
   }
 
+  private zoneAt(tx: number, tz: number) {
+    return this.chapter.zones.find(({ rect: [x0, z0, x1, z1] }) => tx >= x0 && tx <= x1 && tz >= z0 && tz <= z1);
+  }
+
   private triggers() {
     const f = this.story.flags;
-    if (f.met_carrow && f.met_tamm && !f.tutorial_cleared && !this.spawned.has('tutorial')) {
-      this.spawn('tutorial');
-      for (const e of this.enemies) alert(this, e);
-      this.toast('Two tenders tear loose from the yard main!');
-      this.toast('Strike with the hook and dodge the red markings. When a machine reels, press E (Use) to take its core.');
-      this.toast('Strike just after a dodge to hook an enemy and drag it in.');
-    }
-    const [x0, z0, x1, z1] = SPAWN_REGIONS.boss;
-    const tx = this.player.x / TILE, tz = this.player.z / TILE;
-    if (f.lift && !f.boss_dead && !this.spawned.has('boss') && tx > x0 && tx < x1 && tz > z0 && tz < z1) {
-      this.spawn('boss');
-      for (const e of this.enemies) alert(this, e);
-      this.emit({ t: 'bossStart' });
-      this.toast('Brother Ilex: "Don\u2019t wake her engine!"');
-    }
+    this.chapter.triggers(this);
     for (const g of this.spawned) {
       if (f[`${g}_cleared`] || this.enemies.some((e) => e.group === g)) continue;
       f[`${g}_cleared`] = true;
-      if (g === 'tutorial') this.toast('The yard is quiet. Speak to Carrow or Tamm about a way in.');
+      this.chapter.cleared(this, g);
       this.saveCheckpoint();
       this.emit({ t: 'checkpoint' });
     }
@@ -570,7 +572,7 @@ export class World implements StoryCtx {
     const got = siphon(this.ledger, main.d, 26 * dt, this.capacity());
     if (got <= 0) return;
     this.player.siphoning = main.d;
-    this.emit({ t: 'siphon', x: main.x, z: main.z, district: main.d });
+    this.emit({ t: 'siphon', x: main.x, z: main.z, source: main.d });
     const where = main.d === 'lantern' ? 'Lantern Ward' : 'Underbank';
     const after = this.ledger.drawn[main.d];
     for (const [mark, line] of [[1, `That is ${where} heat you are drawing.`], [30, `Lamps gutter across the ${where}.`], [65, `The ${where} is going dark.`]] as const) {
@@ -583,53 +585,38 @@ export class World implements StoryCtx {
     let best: Target | null = null, bd = Infinity;
     for (const e of this.enemies) {
       const d = Math.hypot(e.x - p.x, e.z - p.z);
-      if (e.state !== 'stagger' || e.kind === 'stoker' || d > e.r + 2.2 || d >= bd) continue;
+      if (e.state !== 'stagger' || ENEMIES[e.kind].boss || d > e.r + 2.2 || d >= bd) continue;
       bd = d;
       best = { label: ENEMIES[e.kind].machine ? 'Rip out the core' : 'Knock out', x: e.x, z: e.z, act: () => this.finish(e) };
     }
     if (best) return best;
-    const f = this.story.flags;
     for (const m of this.grid.markers) {
       const d = Math.hypot(m.x - p.x, m.z - p.z);
       if (d >= bd) continue;
-      let t: Omit<Target, 'x' | 'z'> | null = null;
-      let reach = 2.8;
-      if (NAMES[m.ch]) {
-        t = { label: m.ch === 'D' ? 'Examine the drain wheel' : `Talk to ${NAMES[m.ch]}`, act: () => this.openDialogue(entryNode(m.ch, this)) };
-      } else if (m.ch === 'G') {
-        reach = 3.6;
-        t = {
-          label: 'Take hold of the Great Valve',
-          act: () => {
-            if (f.drain_decided && !this.story.ending) this.emit({ t: 'greatValve' });
-            else this.toast('The Great Valve is pinned until the leak below is dealt with.');
-          },
-        };
-      } else if (m.ch === 'Q' && !f.lift) {
-        t = { label: 'Work the lift panel', act: () => this.emit({ t: 'puzzle' }) };
-      } else if (m.ch === 'p') {
-        const page = this.pageAt(m);
-        if (page && !this.story.pages.includes(page)) {
-          reach = 2.2;
-          t = { label: 'Read the page', act: () => { this.story.pages.push(page); this.emit({ t: 'page', id: page }); } };
-        }
-      } else if (m.ch === 'k' && !f.patrol_tag) {
-        reach = 2.4;
-        t = { label: 'Pick up the Warden tag', act: () => { f.patrol_tag = true; this.toast('A Warden tag stamped PELL. The chain is scorched.'); } };
-      } else if ((m.ch === '1' || m.ch === '2' || m.ch === '3') && !this.grid.open.has(m.ch)) {
-        const why = m.ch === '1' ? 'Barred. Only the Magistrate\u2019s seal opens this gate.'
-          : m.ch === '2' ? 'A bolted hatch. The Underbank would have to let you in.'
-          : 'The lift gate has no pressure. The panel beside it might give it some.';
-        t = { label: 'Try the door', act: () => this.toast(why) };
-      }
-      if (t && d < reach) { bd = d; best = { ...t, x: m.x, z: m.z }; }
+      const t = this.usable(m);
+      if (t && d < (t.reach ?? 2.8)) { bd = d; best = { label: t.label, act: t.act, x: m.x, z: m.z }; }
     }
     return best;
   }
 
-  private pageAt(m: Marker): string | undefined {
-    const zone = ZONES.find(({ rect: [x0, z0, x1, z1] }) => m.tx >= x0 && m.tx <= x1 && m.tz >= z0 && m.tz <= z1);
-    return PAGES.find((pg) => pg.zone === zone?.name)?.id;
+  /** What can be done with the thing at a map marker, if anything. */
+  private usable(m: Marker): Interaction | null {
+    const name = this.chapter.npcs[m.ch];
+    if (name) return { label: `Talk to ${name}`, act: () => this.openDialogue(this.chapter.entryNode(m.ch, this)) };
+    if (m.ch === 'p') {
+      const page = this.pageAt(m);
+      if (!page || this.story.pages.includes(page)) return null;
+      return { label: 'Read the page', reach: 2.2, act: () => { this.story.pages.push(page); this.emit({ t: 'page', id: page }); } };
+    }
+    if ('12345'.includes(m.ch) && !this.grid.open.has(m.ch)) {
+      return { label: 'Try the door', act: () => this.toast(this.chapter.doorHint(m.ch)) };
+    }
+    return this.chapter.interact(this, m);
+  }
+
+  pageAt(m: { tx: number; tz: number }): string | undefined {
+    const zone = this.zoneAt(m.tx, m.tz);
+    return this.chapter.pages.find((pg) => pg.zone === zone?.name)?.id;
   }
 
   /** What the on-screen prompt should say right now. */
@@ -637,19 +624,19 @@ export class World implements StoryCtx {
     const t = this.interactTarget();
     if (t) return `E  ${t.label}`;
     const main = this.nearestMain();
-    if (!main) return null;
+    if (!main) return this.chapter.prompt(this);
     return main.d === 'lantern' ? 'Hold E  Draw from the Lantern main (their heat)' : 'Hold E  Draw from the Underbank main (their heat)';
   }
 
   // ---------------------------------------------------------------- story
 
-  node(): DialogueNode | null { return this.dialogue ? NODES[this.dialogue] : null; }
+  node(): DialogueNode | null { return this.dialogue ? this.chapter.nodes[this.dialogue] : null; }
 
   choices(): Choice[] { return this.node()?.choices?.filter((c) => !c.if || c.if(this)) ?? []; }
 
   openDialogue(id: string) {
     this.dialogue = id;
-    NODES[id].do?.(this);
+    this.chapter.nodes[id].do?.(this);
     this.emit({ t: 'dialogue', node: id });
   }
 
@@ -669,9 +656,9 @@ export class World implements StoryCtx {
   }
 
   private closeDialogue() {
-    const last = this.dialogue;
+    const last = this.dialogue!;
     this.dialogue = null;
-    if (last === 'ilex_closed' || last === 'ilex_open') this.rideLift();
+    this.chapter.dialogueClosed(this, last);
     this.saveCheckpoint();
   }
 
@@ -693,12 +680,16 @@ export class World implements StoryCtx {
     this.toast('The wheel slams home. Something far below takes a breath.');
   }
 
-  private rideLift() {
-    const g = this.marker('G');
-    this.player.x = g.x + 1;
-    this.player.z = g.z + 3.2;
-    for (const d of ['1', '2', '3']) this.grid.open.add(d);
-    this.toast('You ride the service lift back up to Junction Yard.');
+  openDoor(door: string, message: string) {
+    this.grid.open.add(door);
+    this.emit({ t: 'door' });
+    this.toast(message);
+  }
+
+  tear(amount: number, stir: number) {
+    const got = drawDeep(this.ledger, amount, this.capacity(), stir);
+    this.emit({ t: 'tremor' });
+    this.toast(got > 0 ? `+${Math.round(got)} of her fire. The ground answers.` : 'Your gauntlet is full. The ground answers anyway.');
   }
 
   openBench() { this.emit({ t: 'bench' }); }
@@ -734,15 +725,11 @@ export class World implements StoryCtx {
     this.saveCheckpoint();
   }
 
-  lampDistrict(x: number, z: number): District | null {
-    return districtAt(Math.floor(x / TILE), Math.floor(z / TILE));
-  }
-
   // ---------------------------------------------------------------- save
 
   save(): SaveData {
     return structuredClone({
-      v: 1 as const, difficulty: this.difficulty, time: this.time, x: this.player.x, z: this.player.z,
+      v: 2 as const, chapter: this.chapter.id, difficulty: this.difficulty, time: this.time, x: this.player.x, z: this.player.z,
       hp: this.player.hp, story: this.story, ledger: this.ledger, spawned: [...this.spawned], puzzle: this.puzzle,
     });
   }
@@ -753,7 +740,7 @@ export class World implements StoryCtx {
 
   static restore(data: SaveData): World {
     const d = structuredClone(data);
-    const w = new World(d.difficulty);
+    const w = new World(d.difficulty, d.chapter);
     w.story = d.story;
     w.ledger = d.ledger;
     w.puzzle = d.puzzle;
@@ -762,9 +749,7 @@ export class World implements StoryCtx {
     w.player.z = d.z;
     w.player.hp = Math.max(60, d.hp);
     const f = w.story.flags;
-    if (w.story.route) w.grid.open.add(w.story.route === 'charter' ? '1' : '2');
-    if (f.lift) w.grid.open.add('3');
-    if (f.drain_decided) for (const door of ['1', '2', '3']) w.grid.open.add(door);
+    w.chapter.restore(w);
     for (const g of d.spawned) {
       if (f[`${g}_cleared`]) w.spawned.add(g);
       else if (g !== 'boss') w.spawn(g); // the boss returns when you re-enter its chamber

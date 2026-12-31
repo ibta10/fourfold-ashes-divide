@@ -6,8 +6,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import type { World } from '../sim/world.ts';
-import { hasNews, objectiveTargets } from '../sim/guide.ts';
-import { TILE, type SimEvent } from '../sim/types.ts';
+import { TILE, type ChapterId, type SimEvent } from '../sim/types.ts';
 import { EYE, Level, fade, type LightSource } from './level.ts';
 import { EnemyView, LOOKS, PersonView, PlayerView, disposeView, makeEnemyView } from './actors.ts';
 import { Effects } from './fx.ts';
@@ -60,6 +59,7 @@ export class Renderer {
   readonly camera = new THREE.PerspectiveCamera(38, 1, 0.5, 260);
   readonly fx: Effects;
   level!: Level;
+  private shownChapter: ChapterId | null = null;
   private composer: EffectComposer;
   private bloom: UnrealBloomPass;
   private grade: ShaderPass;
@@ -162,12 +162,24 @@ export class Renderer {
     this.enemies.clear();
     for (const d of this.dying) this.drop(d.view);
     this.dying = [];
-    if (!this.level) {
-      this.level = new Level(world);
-      this.scene.add(this.level.group);
+    if (!this.player) {
       this.player = new PlayerView(this.glowTex);
       this.scene.add(this.player.r.root);
-      for (const ch of ['C', 'T', 'F', 'M', 'W', 'I']) {
+    }
+    if (this.shownChapter !== world.chapter.id) {
+      this.shownChapter = world.chapter.id;
+      if (this.level) {
+        this.scene.remove(this.level.group);
+        this.level.dispose();
+      }
+      for (const n of this.people) {
+        this.scene.remove(n.view.r.root, n.mark);
+        disposeView(n.view.r.root);
+      }
+      this.people = [];
+      this.level = new Level(world);
+      this.scene.add(this.level.group);
+      for (const ch of Object.keys(world.chapter.npcs)) {
         const m = world.marker(ch);
         const view = new PersonView(LOOKS[ch]);
         const mark = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.markTex, depthTest: false }));
@@ -192,7 +204,7 @@ export class Renderer {
 
   event(e: SimEvent, world: World) {
     const fx = this.fx;
-    const tone = { lantern: 0xffb84d, underbank: 0xff5d6c, clean: 0x6ff2ff };
+    const tone = { lantern: 0xffb84d, underbank: 0xff5d6c, clean: 0x6ff2ff, deep: 0xa98cff };
     switch (e.t) {
       case 'swing': fx.slash(e.x, e.z, e.aim, e.step); break;
       case 'hit':
@@ -215,7 +227,7 @@ export class Renderer {
       case 'dodge': fx.puff(e.x, 0.25, e.z, 0.45, 8, 0.6, 0.4, 2.2, 0.6, 0.45); break;
       case 'siphon': {
         const p = world.player;
-        const c = new THREE.Color(tone[e.district]);
+        const c = new THREE.Color(tone[e.source]);
         for (let i = 0; i < 2; i++) {
           const life = 0.45;
           const sx = e.x + (Math.random() - 0.5) * 0.6, sz = e.z + (Math.random() - 0.5) * 0.6, sy = 1 + Math.random() * 1.4;
@@ -388,11 +400,11 @@ export class Renderer {
 
     for (const n of this.people) {
       n.view.update(n.x, n.z, world.player.x, world.player.z, time);
-      n.mark.visible = playing && hasNews(world, n.ch);
+      n.mark.visible = playing && world.chapter.hasNews(world, n.ch);
       n.mark.position.set(n.x, 2.75 + Math.sin(time * 3 + n.x) * 0.1, n.z);
     }
 
-    const targets = playing ? objectiveTargets(world) : [];
+    const targets = playing ? world.chapter.targets(world) : [];
     const p = world.player;
     this.beacons.forEach((b, i) => {
       const t = targets[i];

@@ -1,6 +1,14 @@
 // Story state and the contract dialogue uses to change the world.
-import type { Ledger } from './ledger.ts';
-import type { Allocation, District, Faction, Route, UpgradeId } from './types.ts';
+import type { Heat, Ledger } from './ledger.ts';
+import type { Allocation, District, Faction, Route, UpgradeId, Verdict } from './types.ts';
+
+/** How Chapter 1 ended, carried into Chapter 2. */
+export interface Past {
+  ending: Allocation;
+  lantern: Heat;
+  underbank: Heat;
+  drainClosed: boolean;
+}
 
 export interface StoryState {
   flags: Record<string, boolean>;
@@ -9,17 +17,23 @@ export interface StoryState {
   salvage: number;
   upgrades: UpgradeId[];
   route: Route | null;
+  /** Chapter 1: how the Great Valve was turned. */
   ending: Allocation | null;
+  /** Chapter 2: what happened to the Long Line. */
+  verdict: Verdict | null;
+  past: Past | null;
 }
 
 export const newStory = (): StoryState => ({
   flags: {},
-  rep: { charter: 0, underbank: 0, hush: 0 },
+  rep: { charter: 0, underbank: 0, hush: 0, gleaner: 0 },
   pages: [],
   salvage: 0,
   upgrades: [],
   route: null,
   ending: null,
+  verdict: null,
+  past: null,
 });
 
 export interface StoryCtx {
@@ -30,6 +44,10 @@ export interface StoryCtx {
   closeDrain(): void;
   openBench(): void;
   toast(text: string): void;
+  openDoor(door: string, message: string): void;
+  spawn(group: string): void;
+  /** Take charge out of a relay line, which the sleeper feels. */
+  tear(amount: number, stir: number): void;
 }
 
 export interface Choice {
@@ -45,29 +63,4 @@ export interface DialogueNode {
   do?: (c: StoryCtx) => void;
   next?: string;
   choices?: Choice[];
-}
-
-export function objective(s: StoryState): string {
-  const f = s.flags;
-  if (!f.met_carrow || !f.met_tamm) {
-    const who = !f.met_carrow && !f.met_tamm ? 'Magistrate Carrow and Foreman Tamm' : !f.met_carrow ? 'Magistrate Carrow' : 'Foreman Tamm';
-    return `Hear out ${who} at the Great Valve.`;
-  }
-  if (!f.tutorial_cleared) return 'A tender has gone wild in the yard. Put it down.';
-  if (!s.route) return 'Pick your way in: Carrow\u2019s seal (front gate) or Tamm\u2019s tunnel (Underbank).';
-  if (!f.lift) return 'Get into the Pump House and route pressure to the lift.';
-  if (!f.boss_dead) return 'Go down into the Deep Pump.';
-  if (!f.drain_decided) return 'Speak with Brother Ilex at the drain wheel.';
-  if (!s.ending) return 'Return to the Great Valve and decide who stays warm.';
-  return 'The night is over.';
-}
-
-export function sideQuests(s: StoryState): string[] {
-  const f = s.flags;
-  const out: string[] = [];
-  if (f.bette_met && !f.bette_done) out.push('A lamp for a birth: bring Bette 20 charge.');
-  if (f.cass_met && !f.patrol_returned) {
-    out.push(f.patrol_tag ? 'Missing patrol: take Pell\u2019s tag to Warden Cass.' : 'Missing patrol: search the Pump House for Warden Pell.');
-  }
-  return out;
 }

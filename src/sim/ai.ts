@@ -1,6 +1,7 @@
 // Enemy behaviour. Attacks are telegraphed, and only a few enemies may attack at once.
 import { DIFFICULTY, ENEMIES } from '../content/stats.ts';
-import { angleDiff, type AttackKind, type Enemy, type EnemyState, type World } from './world.ts';
+import { angleDiff } from './math.ts';
+import type { AttackKind, Enemy, EnemyState, World } from './world.ts';
 
 function set(e: Enemy, state: EnemyState, dur = 0) {
   e.state = state;
@@ -45,7 +46,7 @@ function approach(w: World, e: Enemy, speed: number, dt: number) {
   walk(w, e, Math.atan2(tz - e.z, tx - e.x), speed, dt);
 }
 
-const attackers = (w: World) => w.enemies.filter((o) => o.kind !== 'stoker' && (o.state === 'windup' || o.state === 'strike')).length;
+const attackers = (w: World) => w.enemies.filter((o) => !ENEMIES[o.kind].boss && (o.state === 'windup' || o.state === 'strike')).length;
 
 function windup(w: World, e: Enemy, attack: AttackKind) {
   const s = ENEMIES[e.kind];

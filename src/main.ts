@@ -3,7 +3,7 @@ import { Audio } from './audio/audio.ts';
 import { Input, type MenuKey } from './input.ts';
 import { Renderer } from './render/renderer.ts';
 import { TICK, type SimEvent } from './sim/types.ts';
-import { World, type SaveData } from './sim/world.ts';
+import { World, migrate, saveFinished, type SaveData } from './sim/world.ts';
 import { UI, type Settings } from './ui/ui.ts';
 
 const SAVE_KEY = 'ashes.save.v1';
@@ -106,8 +106,9 @@ function boot() {
   });
 
   function loadSave(): SaveData | null {
-    const s = read<SaveData>(SAVE_KEY);
-    return s && s.v === 1 && !s.story.ending ? s : null;
+    const raw = read<Parameters<typeof migrate>[0]>(SAVE_KEY);
+    const s = raw && migrate(raw);
+    return s && !saveFinished(s) ? s : null;
   }
 
   function restore(s: SaveData) {

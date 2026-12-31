@@ -56,9 +56,7 @@ const south = [
 export const MAP_ROWS: string[] = [...north, ...city.map((r) => r.join('')), ...south];
 
 export type Rect = [x0: number, z0: number, x1: number, z1: number];
-export type SpawnGroup = 'tutorial' | 'front' | 'back' | 'hall' | 'boss';
-
-export const SPAWN_REGIONS: Record<SpawnGroup, Rect> = {
+export const SPAWN_REGIONS: Record<string, Rect> = {
   boss: [13, 0, 34, 8],
   hall: [9, 10, 33, 11],
   front: [20, 12, 27, 14],
@@ -76,11 +74,3 @@ export const ZONES: Zone[] = [
   { name: 'Lantern Ward', rect: [32, 16, 47, 28], mood: 'city' },
   { name: 'Over the Divide', rect: [0, 29, 47, 34], mood: 'deep' },
 ];
-
-/** Which district's mains light a given tile. */
-export function districtAt(tx: number, tz: number): 'lantern' | 'underbank' | null {
-  if (tz < 16 || tz > 27) return null;
-  if (tx <= 15) return 'underbank';
-  if (tx >= 32) return 'lantern';
-  return null;
-}

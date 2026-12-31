@@ -666,8 +666,8 @@ class StokerView extends EnemyView {
 }
 
 export function makeEnemyView(kind: Enemy['kind'], glowTex: THREE.Texture, starTex: THREE.Texture): EnemyView {
-  const view = kind === 'tender' ? new TenderView(glowTex) : kind === 'warden' ? new WardenView() : kind === 'sapper' ? new SapperView() : new StokerView(glowTex);
-  view.addGlint(starTex, { tender: 1.6, warden: 2.5, sapper: 2.05, stoker: 4.6 }[kind]);
+  const view = kind === 'tender' || kind === 'borer' ? new TenderView(glowTex) : kind === 'warden' ? new WardenView() : kind === 'sapper' ? new SapperView() : new StokerView(glowTex);
+  view.addGlint(starTex, { tender: 1.6, warden: 2.5, sapper: 2.05, stoker: 4.6, borer: 1.6, sounder: 4.6 }[kind]);
   return view;
 }
 

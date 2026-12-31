@@ -12,17 +12,22 @@ export interface Ledger {
   gifted: Record<District, number>;
   cores: number;
   drainClosed: boolean;
+  /** Chapter 2: all the fire taken from the sleeper, and how close she is to waking (0..100). */
+  deep: number;
+  wake: number;
 }
 
 export const newLedger = (): Ledger => ({
-  held: { lantern: 0, underbank: 0, clean: 0 },
+  held: { lantern: 0, underbank: 0, clean: 0, deep: 0 },
   drawn: { lantern: 0, underbank: 0 },
   gifted: { lantern: 0, underbank: 0 },
   cores: 0,
   drainClosed: false,
+  deep: 0,
+  wake: 0,
 });
 
-export const charge = (l: Ledger) => l.held.lantern + l.held.underbank + l.held.clean;
+export const charge = (l: Ledger) => l.held.lantern + l.held.underbank + l.held.clean + l.held.deep;
 
 export function addClean(l: Ledger, amount: number, cap: number): number {
   const a = Math.max(0, Math.min(amount, cap - charge(l)));
@@ -38,7 +43,16 @@ export function siphon(l: Ledger, d: District, amount: number, cap: number): num
   return a;
 }
 
-/** Spend from the gauntlet: district fire burns first, clean fire is kept for last. */
+/** Draw from the sleeper. Drawing while she breathes in disturbs her. */
+export function drawDeep(l: Ledger, amount: number, cap: number, stir: number): number {
+  const a = Math.max(0, Math.min(amount, cap - charge(l)));
+  l.held.deep += a;
+  l.deep += a;
+  if (a > 0) l.wake = Math.min(100, l.wake + stir);
+  return a;
+}
+
+/** Spend from the gauntlet: district fire burns first, then hers. Clean fire is kept for last. */
 export function spend(l: Ledger, amount: number): boolean {
   if (charge(l) + 1e-6 < amount) return false;
   const district = l.held.lantern + l.held.underbank;
@@ -48,7 +62,9 @@ export function spend(l: Ledger, amount: number): boolean {
     l.held.lantern = Math.max(0, l.held.lantern - fromDistrict * share);
     l.held.underbank = Math.max(0, l.held.underbank - fromDistrict * (1 - share));
   }
-  l.held.clean = Math.max(0, l.held.clean - (amount - fromDistrict));
+  const fromDeep = Math.min(amount - fromDistrict, l.held.deep);
+  l.held.deep -= fromDeep;
+  l.held.clean = Math.max(0, l.held.clean - (amount - fromDistrict - fromDeep));
   return true;
 }
 
