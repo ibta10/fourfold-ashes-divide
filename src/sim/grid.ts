@@ -2,8 +2,8 @@
 import { TILE } from './types.ts';
 
 const WALLS = new Set(['#', '=', ' ']);
-const OBJECTS = new Set(['P', 'V', 'c', 'L', 'U', 'f', 'G', 'C', 'T', 'F', 'M', 'W', 'I', 'D', 'Q', 'S']);
-const DOORS = new Set(['1', '2', '3']);
+const OBJECTS = new Set(['P', 'V', 'c', 'L', 'U', 'f', 'G', 'C', 'T', 'F', 'M', 'W', 'I', 'D', 'Q', 'S', 'H', 'R', 'a', 'J', 'N', 'O', 'K', 'Y']);
+const DOORS = new Set(['1', '2', '3', '4', '5']);
 
 export interface Marker { ch: string; tx: number; tz: number; x: number; z: number }
 

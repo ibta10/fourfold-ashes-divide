@@ -7,14 +7,15 @@ import { addClean, drawDeep, gift, newLedger, siphon, spend, type Ledger } from 
 import { angleDiff } from './math.ts';
 import { newStory, type Choice, type DialogueNode, type StoryCtx, type StoryState } from './story.ts';
 import { FEED_COST, flow, newPuzzle, type Pipe } from './puzzle.ts';
-import { alert, interrupt, updateEnemy } from './ai.ts';
+import { alert, hidden, interrupt, updateEnemy } from './ai.ts';
+import { DRAW, SHALLOW, STIR, breathe, newBreath, type Breath } from './breath.ts';
 import {
   TICK, TILE,
-  type Allocation, type ChapterId, type ChargeSource, type Difficulty, type District, type EnemyKind, type InputFrame, type Route, type SimEvent, type UpgradeId,
+  type Allocation, type ChapterId, type ChargeSource, type Difficulty, type District, type EnemyKind, type InputFrame, type Route, type SimEvent, type UpgradeId, type Verdict,
 } from './types.ts';
 
-export type EnemyState = 'idle' | 'chase' | 'windup' | 'strike' | 'recover' | 'stagger' | 'stun';
-export type AttackKind = 'lunge' | 'baton' | 'flask' | 'slam' | 'charge';
+export type EnemyState = 'idle' | 'chase' | 'windup' | 'strike' | 'recover' | 'stagger' | 'stun' | 'burrow';
+export type AttackKind = 'lunge' | 'baton' | 'flask' | 'slam' | 'charge' | 'erupt' | 'sweep' | 'hail';
 
 export interface Enemy {
   id: number; kind: EnemyKind; group: string;
@@ -29,6 +30,8 @@ export interface Enemy {
   reel: number; heavy: boolean; hurtA: number; block: number; pushX: number; pushZ: number;
   /** Where the current lunge or charge started. */
   sx: number; sz: number;
+  /** Seconds a drill is stuck above the boards after coming up: hits land half again as hard. */
+  exposed: number;
 }
 
 export interface Player {
@@ -50,6 +53,8 @@ export interface Player {
 export interface Flask { sx: number; sz: number; tx: number; tz: number; t: number; dur: number }
 export interface Fire { x: number; z: number; r: number; t: number }
 export interface Valve { x: number; z: number; cd: number }
+/** A piece of the roof on its way down. */
+export interface Rock { x: number; z: number; t: number; dur: number; r: number }
 export interface Target { label: string; x: number; z: number; act: () => void }
 
 export interface SaveData {
@@ -82,6 +87,10 @@ export class World implements StoryCtx {
   readonly chapter: Chapter;
   readonly grid: Grid;
   readonly valves: Valve[];
+  readonly vents: { x: number; z: number }[];
+  breath: Breath | null;
+  rocks: Rock[] = [];
+  tremorCd = 0;
   player: Player;
   enemies: Enemy[] = [];
   flasks: Flask[] = [];
@@ -100,12 +109,16 @@ export class World implements StoryCtx {
   private nextId = 1;
   private seed = 20261229;
   private hintCd = 0;
+  /** Fire taken from a vent on the out-breath, to know when the player has the knack. */
+  private ventOut = 0;
 
   constructor(difficulty: Difficulty = 'standard', chapter: ChapterId = 1) {
     this.difficulty = difficulty;
     this.chapter = CHAPTERS[chapter];
     this.grid = new Grid(this.chapter.rows);
     this.valves = this.grid.markers.filter((m) => m.ch === 'V').map((m) => ({ x: m.x, z: m.z, cd: 0 }));
+    this.vents = this.grid.markers.filter((m) => m.ch === 'H').map((m) => ({ x: m.x, z: m.z }));
+    this.breath = this.vents.length ? newBreath() : null;
     const start = this.marker('X');
     this.player = {
       x: start.x, z: start.z, r: 0.45, facing: -Math.PI / 2,
@@ -132,6 +145,9 @@ export class World implements StoryCtx {
   dischargeCost() { return this.story.upgrades.includes('coil') ? 18 : 25; }
   inCombat() { return this.enemies.some((e) => e.state !== 'idle'); }
   boss() { return this.enemies.find((e) => ENEMIES[e.kind].boss); }
+  /** She breathes shallow once something has half woken her. */
+  restless() { return this.ledger.drainClosed || this.ledger.wake >= SHALLOW; }
+  has(id: UpgradeId) { return this.story.upgrades.includes(id); }
 
   // ---------------------------------------------------------------- step
 
@@ -139,8 +155,9 @@ export class World implements StoryCtx {
     if (this.dead || this.dialogue) return;
     this.time += dt;
     this.hintCd -= dt;
+    if (this.breath && breathe(this.breath, this.restless(), this.has('reed'), dt)) this.emit({ t: 'breath', out: this.breath.out });
     this.updatePlayer(input, dt);
-    this.chapter.update(this, input.siphon && !this.player.swing && !this.player.cast, dt);
+    this.chapter.update(this, dt);
     this.updateZone();
     this.triggers();
     for (const e of [...this.enemies]) if (this.enemies.includes(e)) updateEnemy(this, e, dt);
@@ -222,7 +239,7 @@ export class World implements StoryCtx {
       s.t += dt;
       p.facing = s.aim;
       // The pull lunges further than a swing, but stops short of whatever is already in reach.
-      const reached = s.step === PULL.step && this.enemies.some((e) => this.inArc(e.x, e.z, e.r, s.aim, p.r + 0.35, PULL.half));
+      const reached = s.step === PULL.step && this.enemies.some((e) => !hidden(e) && this.inArc(e.x, e.z, e.r, s.aim, p.r + 0.35, PULL.half));
       const lunge = s.step === PULL.step ? (reached ? 0 : 11) : 3.2;
       if (s.t < wind) this.grid.move(p, Math.cos(s.aim) * lunge * dt, Math.sin(s.aim) * lunge * dt, p.r);
       if (!s.hit && s.t >= wind) {
@@ -245,7 +262,7 @@ export class World implements StoryCtx {
       if (p.cast.t >= 0.35) p.cast = null;
     }
 
-    if (input.siphon && !p.swing && !p.cast) this.drawFromMain(dt);
+    if (input.siphon && !p.swing && !p.cast) this.draw(dt);
 
     if (input.interact) this.interactTarget()?.act();
     if (this.dialogue) return;
@@ -289,7 +306,7 @@ export class World implements StoryCtx {
     const dmg = [12, 13, 24][step] * mul;
     const poise = [10, 11, 28][step];
     for (const e of [...this.enemies]) {
-      if (!this.inArc(e.x, e.z, e.r, aim, 2.3, 1.2)) continue;
+      if (hidden(e) || !this.inArc(e.x, e.z, e.r, aim, 2.3, 1.2)) continue;
       if (this.shieldBlocks(e)) {
         this.emit({ t: 'hit', x: e.x, z: e.z, amount: 0, who: 'shield', heavy: step === 2, angle: aim });
         e.block = 0.2;
@@ -310,9 +327,9 @@ export class World implements StoryCtx {
   /** The hook catches on whatever is ahead and drags it in, opening a Warden's guard on the way. */
   private resolvePull(aim: number, counter: boolean) {
     const p = this.player;
-    const dmg = PULL.damage * (this.story.upgrades.includes('hook') ? 1.35 : 1) * (counter ? 1.5 : 1);
+    const dmg = PULL.damage * (this.has('hook') ? 1.35 : 1) * (this.has('barb') ? 1.5 : 1) * (counter ? 1.5 : 1);
     for (const e of [...this.enemies]) {
-      if (!this.inArc(e.x, e.z, e.r, aim, PULL.range, PULL.half)) continue;
+      if (hidden(e) || !this.inArc(e.x, e.z, e.r, aim, PULL.range, PULL.half)) continue;
       if (e.kind === 'warden') e.shieldDown = Math.max(e.shieldDown, PULL.open);
       this.damageEnemy(e, dmg, PULL.poise * (counter ? 2 : 1), p.x, p.z, 0, true);
       if (!this.enemies.includes(e)) continue;
@@ -345,7 +362,7 @@ export class World implements StoryCtx {
     const p = this.player;
     this.emit({ t: 'discharge', x: p.x, z: p.z, aim, range: 6.8, tone });
     for (const e of [...this.enemies]) {
-      if (!this.inArc(e.x, e.z, e.r, aim, 6.8, 0.52)) continue;
+      if (hidden(e) || !this.inArc(e.x, e.z, e.r, aim, 6.8, 0.52)) continue;
       e.shieldDown = 4;
       this.damageEnemy(e, 30, 45, p.x, p.z, 1.8, true);
     }
@@ -381,6 +398,7 @@ export class World implements StoryCtx {
 
   damageEnemy(e: Enemy, amount: number, poise: number, fx: number, fz: number, knock: number, heavy: boolean) {
     if (e.state === 'stagger') amount *= 1.4;
+    if (e.exposed > 0) { amount *= 1.5; poise *= 1.5; }
     e.hp -= amount;
     e.flash = 0.12;
     e.reel = REEL;
@@ -410,6 +428,14 @@ export class World implements StoryCtx {
     this.chapter.defeated(this, e);
   }
 
+  /** A machine whose pump is shut just stops. No salvage: it was never beaten. */
+  still(e: Enemy) {
+    const i = this.enemies.indexOf(e);
+    if (i < 0) return;
+    this.enemies.splice(i, 1);
+    this.emit({ t: 'death', x: e.x, z: e.z, kind: e.kind, id: e.id, angle: e.hurtA });
+  }
+
   /** Staggered machines give up a clean core; staggered people are knocked out. */
   private finish(e: Enemy) {
     const machine = ENEMIES[e.kind].machine;
@@ -430,7 +456,7 @@ export class World implements StoryCtx {
   damagePlayer(amount: number, fx: number, fz: number) {
     const p = this.player;
     if (p.iframes > 0 || this.dead) return;
-    amount *= DIFFICULTY[this.difficulty].damage;
+    amount *= DIFFICULTY[this.difficulty].damage * (this.has('coat') ? 0.8 : 1);
     p.hp -= amount;
     p.iframes = 0.5;
     p.sinceHurt = 0;
@@ -461,7 +487,7 @@ export class World implements StoryCtx {
       if (inBlast(p.x, p.z)) this.damagePlayer(ENEMIES.sapper.damage, f.tx, f.tz);
       // Flasks do not take sides: baiting one onto another enemy works.
       for (const e of [...this.enemies]) {
-        if (Math.hypot(e.x - f.tx, e.z - f.tz) < 2.3) this.damageEnemy(e, 20, 20, f.tx, f.tz, 0.6, false);
+        if (!hidden(e) && Math.hypot(e.x - f.tx, e.z - f.tz) < 2.3) this.damageEnemy(e, 20, 20, f.tx, f.tz, 0.6, false);
       }
       this.fires.push({ x: f.tx, z: f.tz, r: 1.6, t: 3 });
     }
@@ -469,25 +495,44 @@ export class World implements StoryCtx {
       f.t -= dt;
       if (f.t <= 0) { this.fires.splice(this.fires.indexOf(f), 1); continue; }
       if (!p.dash && Math.hypot(p.x - f.x, p.z - f.z) < f.r) {
-        p.hp -= 7 * DIFFICULTY[this.difficulty].damage * dt;
+        p.hp -= 7 * DIFFICULTY[this.difficulty].damage * (this.has('coat') ? 0.8 : 1) * dt;
         p.sinceHurt = 0;
         this.checkDeath();
       }
       for (const e of [...this.enemies]) {
-        if (Math.hypot(e.x - f.x, e.z - f.z) < f.r) {
+        if (!hidden(e) && Math.hypot(e.x - f.x, e.z - f.z) < f.r) {
           e.hp -= 8 * dt;
           if (e.hp <= 0) this.kill(e);
         }
       }
     }
+    for (const k of [...this.rocks]) {
+      k.t += dt;
+      if (k.t < k.dur) continue;
+      this.rocks.splice(this.rocks.indexOf(k), 1);
+      this.emit({ t: 'rockfall', x: k.x, z: k.z, radius: k.r });
+      const under = (x: number, z: number) => Math.hypot(x - k.x, z - k.z) < k.r + p.r * 0.5;
+      this.slipped(under);
+      if (under(p.x, p.z)) this.damagePlayer(10, k.x, k.z);
+      // The roof does not take sides either.
+      for (const e of [...this.enemies]) {
+        if (!hidden(e) && !ENEMIES[e.kind].boss && Math.hypot(e.x - k.x, e.z - k.z) < k.r + e.r) this.damageEnemy(e, 20, 20, k.x, k.z, 0.4, false);
+      }
+    }
+  }
+
+  dropRock(x: number, z: number, dur = 1.2, r = 1.6) {
+    this.rocks.push({ x, z, t: 0, dur, r });
   }
 
   private separate() {
     const es = this.enemies;
     for (let i = 0; i < es.length; i++) {
       const a = es[i];
+      if (hidden(a)) continue; // under the boards, it can pass beneath anything
       for (let j = i + 1; j < es.length; j++) {
         const b = es[j];
+        if (hidden(b)) continue;
         const dx = b.x - a.x, dz = b.z - a.z;
         const d = Math.hypot(dx, dz) || 0.001;
         const overlap = a.r + b.r - d;
@@ -524,7 +569,7 @@ export class World implements StoryCtx {
       state: 'idle', t: 0, dur: 0, attack: 'lunge', aimX: x, aimZ: z, hitDone: false,
       poise: 0, shieldDown: 0, cd: 0.6 + this.random(), phase: 1,
       path: [], repath: 0, strafe: this.random() < 0.5 ? 1 : -1, flash: 0, moving: 0,
-      reel: 0, heavy: false, hurtA: 0, block: 0, pushX: 0, pushZ: 0, sx: x, sz: z,
+      reel: 0, heavy: false, hurtA: 0, block: 0, pushX: 0, pushZ: 0, sx: x, sz: z, exposed: 0,
     };
     this.enemies.push(e);
     return e;
@@ -563,6 +608,42 @@ export class World implements StoryCtx {
       if (d < bd) { bd = d; best = { x: m.x, z: m.z, d: m.ch === 'L' ? 'lantern' : 'underbank' }; }
     }
     return best;
+  }
+
+  /** The closest breath vent within `range` of a point. */
+  ventNear(x: number, z: number, range: number): { x: number; z: number } | null {
+    let best: { x: number; z: number } | null = null, bd = range;
+    for (const v of this.vents) {
+      const d = Math.hypot(v.x - x, v.z - z);
+      if (d < bd) { bd = d; best = v; }
+    }
+    return best;
+  }
+
+  private draw(dt: number) {
+    const vent = this.ventNear(this.player.x, this.player.z, 2.6);
+    if (vent) this.drawFromVent(vent, dt);
+    else this.drawFromMain(dt);
+  }
+
+  private drawFromVent(vent: { x: number; z: number }, dt: number) {
+    const out = !!this.breath?.out;
+    const before = this.ledger.wake;
+    const got = drawDeep(this.ledger, DRAW * (this.has('reed') ? 4 / 3 : 1) * dt, this.capacity(), out ? 0 : STIR * dt);
+    if (got <= 0) return;
+    this.player.siphoning = 'deep';
+    this.emit({ t: 'siphon', x: vent.x, z: vent.z, source: 'deep' });
+    const f = this.story.flags;
+    if (out) {
+      this.ventOut += got;
+      if (this.ventOut >= 10) f.c2_drew = true;
+    } else if (!f.tip_inbreath) {
+      f.tip_inbreath = true;
+      this.toast('She is breathing in. The whole shelf creaks: she can feel you.');
+    }
+    for (const [mark, line] of [[35, 'Dust sifts down from the rock. She is stirring.'], [SHALLOW, 'Her breathing quickens. The out-breaths are shorter now.'], [90, 'She is almost awake.']] as const) {
+      if (before < mark && this.ledger.wake >= mark) this.toast(line);
+    }
   }
 
   private drawFromMain(dt: number) {
@@ -623,6 +704,9 @@ export class World implements StoryCtx {
   prompt(): string | null {
     const t = this.interactTarget();
     if (t) return `E  ${t.label}`;
+    if (this.ventNear(this.player.x, this.player.z, 2.6)) {
+      return this.breath?.out ? 'Hold E  Draw her fire (she is breathing out)' : 'Hold E  Draw her fire (she is breathing IN: she will feel it)';
+    }
     const main = this.nearestMain();
     if (!main) return this.chapter.prompt(this);
     return main.d === 'lantern' ? 'Hold E  Draw from the Lantern main (their heat)' : 'Hold E  Draw from the Underbank main (their heat)';
@@ -725,6 +809,22 @@ export class World implements StoryCtx {
     this.saveCheckpoint();
   }
 
+  /** The gleaners can run the Line with a clean core, and someone who knows how to pace it. */
+  canKeep() {
+    return this.ledger.held.clean >= 40 && (this.story.pages.includes('wright') || !!this.story.flags.c2_idris_freed);
+  }
+
+  /** Chapter 2's last decision. */
+  decide(v: Verdict) {
+    const s = this.story;
+    if (!s.flags.c2_boss_dead || s.verdict || (v === 'keepers' && !this.canKeep())) return;
+    if (v === 'keepers') this.ledger.held.clean -= 40;
+    s.rep.charter += { sink: 20, cut: -20, keepers: 10 }[v];
+    s.rep.gleaner += { sink: -40, cut: 20, keepers: 15 }[v];
+    s.verdict = v;
+    this.saveCheckpoint();
+  }
+
   // ---------------------------------------------------------------- save
 
   save(): SaveData {
@@ -752,7 +852,7 @@ export class World implements StoryCtx {
     w.chapter.restore(w);
     for (const g of d.spawned) {
       if (f[`${g}_cleared`]) w.spawned.add(g);
-      else if (g !== 'boss') w.spawn(g); // the boss returns when you re-enter its chamber
+      else if (g !== 'boss' && g !== 'c2_boss') w.spawn(g); // a boss returns when you re-enter its chamber
     }
     w.checkpoint = d;
     return w;

@@ -13,8 +13,8 @@ export const ENEMIES: Record<EnemyKind, EnemyStats> = {
   warden: { hp: 82, r: 0.6, speed: 3.1, poise: 52, windup: 0.7, recover: 0.85, damage: 16, salvage: 3, machine: false },
   sapper: { hp: 40, r: 0.5, speed: 3.3, poise: 24, windup: 0.75, recover: 0.9, damage: 14, salvage: 2, machine: false },
   stoker: { hp: 560, r: 1.5, speed: 2.7, poise: 120, windup: 1.0, recover: 1.1, damage: 22, salvage: 6, machine: true, boss: true },
-  borer: { hp: 58, r: 0.6, speed: 2.4, poise: 40, windup: 0.85, recover: 0.8, damage: 15, salvage: 3, machine: true },
-  sounder: { hp: 620, r: 1.5, speed: 2.4, poise: 130, windup: 1.0, recover: 1.1, damage: 22, salvage: 8, machine: true, boss: true },
+  borer: { hp: 58, r: 0.6, speed: 2.4, poise: 40, windup: 0.95, recover: 0.8, damage: 15, salvage: 3, machine: true },
+  sounder: { hp: 680, r: 1.5, speed: 2.4, poise: 130, windup: 1.0, recover: 1.1, damage: 20, salvage: 8, machine: true, boss: true },
 };
 
 export const DIFFICULTY: Record<Difficulty, { damage: number; attackers: number; windup: number }> = {

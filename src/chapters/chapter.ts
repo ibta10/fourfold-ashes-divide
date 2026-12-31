@@ -33,8 +33,8 @@ export interface Chapter {
   doorHint(door: string): string;
   defeated(w: World, e: Enemy): void;
   dialogueClosed(w: World, node: string): void;
-  /** Extra per-step systems, such as the breathing vents. */
-  update(w: World, siphon: boolean, dt: number): void;
+  /** Anything else that happens each step, such as tremors. */
+  update(w: World, dt: number): void;
   /** An on-screen prompt when nothing can be used, such as drawing from a main. */
   prompt(w: World): string | null;
   restore(w: World): void;

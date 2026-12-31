@@ -29,7 +29,9 @@ export const newLedger = (): Ledger => ({
 
 export const charge = (l: Ledger) => l.held.lantern + l.held.underbank + l.held.clean + l.held.deep;
 
+/** A core's clean fire. It pushes her fire out of a full gauntlet, but not a district's. */
 export function addClean(l: Ledger, amount: number, cap: number): number {
+  l.held.deep -= Math.max(0, Math.min(l.held.deep, amount - (cap - charge(l))));
   const a = Math.max(0, Math.min(amount, cap - charge(l)));
   l.held.clean += a;
   return a;

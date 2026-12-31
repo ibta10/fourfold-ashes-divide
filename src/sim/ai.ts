@@ -3,6 +3,9 @@ import { DIFFICULTY, ENEMIES } from '../content/stats.ts';
 import { angleDiff } from './math.ts';
 import type { AttackKind, Enemy, EnemyState, World } from './world.ts';
 
+/** A drill under the boards: it cannot be seen, hit or bumped into. */
+export const hidden = (e: Enemy) => e.state === 'burrow' || (e.state === 'windup' && e.attack === 'erupt');
+
 function set(e: Enemy, state: EnemyState, dur = 0) {
   e.state = state;
   e.t = 0;
@@ -54,8 +57,41 @@ function windup(w: World, e: Enemy, attack: AttackKind) {
   e.attack = attack;
   e.aimX = w.player.x;
   e.aimZ = w.player.z;
-  set(e, 'windup', s.windup * DIFFICULTY[w.difficulty].windup * rage);
+  // A boss coming up is big enough to need a moment longer to get clear of.
+  const slow = attack === 'erupt' && s.boss ? 1.35 : 1;
+  set(e, 'windup', s.windup * DIFFICULTY[w.difficulty].windup * rage * slow);
   w.emit({ t: 'windup', x: e.x, z: e.z, attack });
+}
+
+function burrow(w: World, e: Enemy) {
+  set(e, 'burrow');
+  e.path = [];
+  e.repath = 0;
+  w.emit({ t: 'burrow', x: e.x, z: e.z });
+}
+
+/** Up through the boards at the marked spot. Coming up on a breathing vent scalds it. */
+function erupt(w: World, e: Enemy) {
+  const s = ENEMIES[e.kind];
+  const p = w.player;
+  if (!w.grid.solidAt(e.aimX, e.aimZ)) { e.x = e.aimX; e.z = e.aimZ; }
+  w.grid.move(e, 0.01, 0.01, e.r);
+  const x = e.x, z = e.z, radius = s.boss ? 3 : 1.8;
+  w.emit({ t: 'erupt', x, z, radius });
+  const mouth = (px: number, pz: number) => Math.hypot(px - x, pz - z) < radius + p.r * 0.5;
+  w.slipped(mouth);
+  if (mouth(p.x, p.z)) w.damagePlayer(s.damage, x, z);
+  const vent = w.ventNear(x, z, s.boss ? 3 : 2.2);
+  if (vent && w.breath?.out) {
+    set(e, 'stun', s.boss ? 2.8 : 2.4);
+    e.exposed = e.dur;
+    e.cd = e.dur + 0.6;
+    w.emit({ t: 'scald', x: vent.x, z: vent.z });
+    if (!w.story.flags.tip_scald) {
+      w.story.flags.tip_scald = true;
+      w.toast('Her breath scalds it where it comes up. Hit it while it is stuck!');
+    }
+  } else e.exposed = s.boss ? 1.4 : 1.6;
 }
 
 function strike(w: World, e: Enemy) {
@@ -64,8 +100,22 @@ function strike(w: World, e: Enemy) {
   e.hitDone = false;
   e.sx = e.x;
   e.sz = e.z;
-  set(e, 'strike', { lunge: 0.22, baton: 0.18, flask: 0.15, slam: 0.25, charge: 0.7 }[e.attack]);
-  if (e.attack === 'lunge' || e.attack === 'charge') w.slipped(path(w, e));
+  set(e, 'strike', { lunge: 0.22, baton: 0.18, flask: 0.15, slam: 0.25, charge: 0.7, erupt: 0.25, sweep: 0.3, hail: 0.35 }[e.attack]);
+  if (e.attack === 'erupt') erupt(w, e);
+  else if (e.attack === 'sweep') {
+    const arc = (x: number, z: number) => Math.hypot(x - e.x, z - e.z) < 4.4 && Math.abs(angleDiff(Math.atan2(z - e.z, x - e.x), e.facing)) < 1.9;
+    w.emit({ t: 'slam', x: e.x, z: e.z, radius: 4.4 });
+    w.slipped(arc);
+    if (arc(p.x, p.z)) w.damagePlayer(ENEMIES.sounder.damage, e.x, e.z);
+  } else if (e.attack === 'hail') {
+    // Loosened roof: one where the player stood, the rest scattered round it.
+    for (let i = 0; i < 5; i++) {
+      const a = w.random() * Math.PI * 2, r = i ? 1.6 + w.random() * 3.4 : 0;
+      const x = e.aimX + Math.cos(a) * r, z = e.aimZ + Math.sin(a) * r;
+      if (!w.grid.solidAt(x, z)) w.dropRock(x, z, 0.9 + i * 0.22);
+    }
+    w.emit({ t: 'tremor' });
+  } else if (e.attack === 'lunge' || e.attack === 'charge') w.slipped(path(w, e));
   else if (e.attack === 'baton') {
     const sweep = (x: number, z: number) => Math.hypot(x - e.x, z - e.z) < 2.9 && Math.abs(angleDiff(Math.atan2(z - e.z, x - e.x), e.facing)) < 1.2;
     w.slipped(sweep);
@@ -105,14 +155,16 @@ function bossPhase(w: World, e: Enemy) {
   const phase = frac > 0.6 ? 1 : frac > 0.3 ? 2 : 3;
   if (phase <= e.phase) return;
   e.phase = phase;
+  const kind = e.kind === 'stoker' ? 'tender' : 'borer';
   if (phase === 2) {
     for (const dx of [-7, 7]) {
-      const adds = w.addEnemy('tender', 'boss', e.x + dx, e.z + 3);
+      const x = w.grid.solidAt(e.x + dx, e.z + 3) ? e.x : e.x + dx;
+      const adds = w.addEnemy(kind, e.group, x, e.z + 3);
       w.grid.move(adds, 0.01, 0.01, adds.r);
       alert(w, adds);
     }
-    w.toast('The casing splits. Tenders crawl out of the vents.');
-  } else w.toast('The Stoker runs hot. It is faster now.');
+    w.toast(e.kind === 'stoker' ? 'The casing splits. Tenders crawl out of the vents.' : 'The Sounder calls. Two drills break up through the floor.');
+  } else w.toast(e.kind === 'stoker' ? 'The Stoker runs hot. It is faster now.' : 'It is drilling for her. Finish it.');
 }
 
 export function updateEnemy(w: World, e: Enemy, dt: number) {
@@ -127,6 +179,7 @@ export function updateEnemy(w: World, e: Enemy, dt: number) {
   e.poise = Math.max(0, e.poise - 5 * dt);
   e.reel = Math.max(0, e.reel - dt);
   e.block = Math.max(0, e.block - dt);
+  e.exposed = Math.max(0, e.exposed - dt);
   e.moving = 0;
   // Knockback is covered over a few frames, so the eye can follow it.
   if (e.pushX || e.pushZ) {
@@ -136,7 +189,7 @@ export function updateEnemy(w: World, e: Enemy, dt: number) {
     e.pushZ *= 1 - k;
     if (Math.abs(e.pushX) + Math.abs(e.pushZ) < 0.02) e.pushX = e.pushZ = 0;
   }
-  if (e.kind === 'stoker') bossPhase(w, e);
+  if (s.boss) bossPhase(w, e);
 
   switch (e.state) {
     case 'idle':
@@ -147,12 +200,21 @@ export function updateEnemy(w: World, e: Enemy, dt: number) {
     case 'recover':
       if (e.t >= e.dur) set(e, 'chase');
       return;
+    case 'burrow': {
+      // Travel under the boards, and come up under the player's feet or after long enough.
+      approach(w, e, s.boss ? 7 : 6.5, dt);
+      // The big one stays down longer, which is the time to get beside a vent.
+      if ((e.t > (s.boss ? 1.6 : 0.7) && d < 2.2) || e.t > 3) {
+        if (s.boss || attackers(w) < DIFFICULTY[w.difficulty].attackers) windup(w, e, 'erupt');
+      }
+      return;
+    }
     case 'windup': {
       // Aim follows the player for most of the windup, then locks so a dodge beats it.
-      if (e.t < e.dur * 0.65) {
+      if (e.t < e.dur * (e.attack === 'erupt' ? 0.55 : 0.65)) {
         e.aimX = p.x;
         e.aimZ = p.z;
-        turn(e, toP, e.kind === 'warden' ? 3 : 8, dt);
+        turn(e, toP, e.kind === 'warden' ? 3 : e.attack === 'sweep' ? 2.5 : 8, dt);
       }
       if (e.t >= e.dur) strike(w, e);
       return;
@@ -178,7 +240,7 @@ export function updateEnemy(w: World, e: Enemy, dt: number) {
       if (e.t >= e.dur) {
         // A lunge or charge that never touched anyone may have been dodged out of at the last moment.
         if (!e.hitDone && (e.attack === 'lunge' || e.attack === 'charge')) w.slipped(path(w, e));
-        set(e, 'recover', s.recover);
+        set(e, 'recover', e.attack === 'erupt' && !s.boss ? 1.4 : s.recover);
         e.cd = (e.kind === 'sapper' ? 1.8 : 0.9) + w.random() * 0.9;
       }
       return;
@@ -204,6 +266,19 @@ export function updateEnemy(w: World, e: Enemy, dt: number) {
     else if (d < 4.5 && sees) walk(w, e, toP + Math.PI + 0.5 * e.strafe, s.speed, dt);
     else if (d > 9 || !sees) approach(w, e, s.speed, dt);
     else walk(w, e, toP + (Math.PI / 2) * e.strafe, s.speed * 0.45, dt);
+  } else if (e.kind === 'borer') {
+    turn(e, toP, 5, dt);
+    if (ready && token && d < 2.8) windup(w, e, 'lunge');
+    else if (e.cd <= 0 && d > 3.6) burrow(w, e);
+    else if (d > 2.2 || !sees) approach(w, e, s.speed, dt);
+  } else if (e.kind === 'sounder') {
+    // It takes turns: under the floor, then a sweep or a rockfall from where it came up.
+    turn(e, toP, 2, dt);
+    const up = e.attack === 'erupt';
+    if (e.cd <= 0 && up && sees && e.phase >= 2 && (d >= 4.8 || w.random() < 0.4)) windup(w, e, 'hail');
+    else if (e.cd <= 0 && up && sees && d < 4.8) windup(w, e, 'sweep');
+    else if (e.cd <= 0) burrow(w, e);
+    else if (d > 3) approach(w, e, s.speed * (e.phase === 3 ? 1.3 : 1), dt);
   } else {
     turn(e, toP, 2.2, dt);
     if (ready && d > 6.5) windup(w, e, 'charge');

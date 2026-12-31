@@ -1,8 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MAP_ROWS } from '../src/content/map.ts';
-import { NODES } from '../src/content/dialogue.ts';
-import { PAGES, epilogue } from '../src/content/lore.ts';
+import { CHAPTERS } from '../src/chapters/index.ts';
+import { epilogue } from '../src/content/lore.ts';
 import { Grid } from '../src/sim/grid.ts';
 import { addClean, forecast, newLedger, siphon, spend } from '../src/sim/ledger.ts';
 import { flow, mask, newPuzzle } from '../src/sim/puzzle.ts';
@@ -10,37 +9,56 @@ import { World } from '../src/sim/world.ts';
 import { idleInput } from '../src/sim/types.ts';
 import { playChapter } from './bot.ts';
 
-test('map rows are even and every point of interest is reachable', () => {
-  assert.ok(MAP_ROWS.every((r) => r.length === 48), 'all rows are 48 tiles');
-  const g = new Grid(MAP_ROWS);
-  for (const d of ['1', '2', '3']) g.open.add(d);
-  const start = g.markers.find((m) => m.ch === 'X')!;
-  for (const m of g.markers) {
-    if (m.ch === 'X' || '123'.includes(m.ch)) continue;
-    const path = g.path(start.x, start.z, m.x, m.z);
-    assert.ok(path.length > 0, `cannot reach '${m.ch}' at tile ${m.tx},${m.tz}`);
-    const end = path[path.length - 1];
-    assert.ok(Math.hypot(end.x - m.x, end.z - m.z) <= 3, `path to '${m.ch}' at ${m.tx},${m.tz} ends too far away`);
-  }
-});
-
-test('every ledger page is placed on the map and can be read', () => {
-  const w = new World();
-  for (const m of w.grid.markers.filter((q) => q.ch === 'p')) {
-    w.player.x = m.x;
-    w.player.z = m.z;
-    w.interactTarget()!.act();
-  }
-  assert.deepEqual([...w.story.pages].sort(), PAGES.map((p) => p.id).sort());
-});
-
-test('dialogue links all point at real nodes', () => {
-  for (const [id, n] of Object.entries(NODES)) {
-    for (const next of [n.next, ...(n.choices ?? []).map((c) => c.next)]) {
-      if (next) assert.ok(NODES[next], `${id} links to missing node ${next}`);
+for (const chapter of Object.values(CHAPTERS)) {
+  test(`chapter ${chapter.id}: map rows are even and every point of interest is reachable`, () => {
+    assert.ok(chapter.rows.every((r) => r.length === 48), 'all rows are 48 tiles');
+    const g = new Grid(chapter.rows);
+    for (const d of '12345') g.open.add(d);
+    const start = g.markers.find((m) => m.ch === 'X')!;
+    for (const m of g.markers) {
+      if (m.ch === 'X' || '12345'.includes(m.ch)) continue;
+      const path = g.path(start.x, start.z, m.x, m.z);
+      assert.ok(path.length > 0, `cannot reach '${m.ch}' at tile ${m.tx},${m.tz}`);
+      const end = path[path.length - 1];
+      assert.ok(Math.hypot(end.x - m.x, end.z - m.z) <= 3, `path to '${m.ch}' at ${m.tx},${m.tz} ends too far away`);
     }
-  }
-});
+  });
+
+  test(`chapter ${chapter.id}: every page is placed on the map and can be read`, () => {
+    const w = new World('standard', chapter.id);
+    for (const m of w.grid.markers.filter((q) => q.ch === 'p')) {
+      w.player.x = m.x;
+      w.player.z = m.z;
+      w.interactTarget()!.act();
+    }
+    assert.deepEqual([...w.story.pages].sort(), chapter.pages.map((p) => p.id).sort());
+  });
+
+  test(`chapter ${chapter.id}: dialogue always leads to real nodes`, () => {
+    for (const [id, n] of Object.entries(chapter.nodes)) {
+      for (const next of [n.next, ...(n.choices ?? []).map((c) => c.next)]) {
+        if (next) assert.ok(chapter.nodes[next], `${id} links to missing node ${next}`);
+      }
+    }
+    // Whatever the story flags say, talking to someone opens a node that exists.
+    const w = new World('standard', chapter.id);
+    const flags = new Set<string>();
+    for (const n of Object.values(chapter.nodes)) for (const c of n.choices ?? []) c.do?.(w);
+    for (const n of Object.values(chapter.nodes)) n.do?.(w);
+    for (const k of Object.keys(w.story.flags)) flags.add(k);
+    for (const k of ['tutorial_cleared', 'drain_decided', 'boss_dead', 'c2_drew', 'c2_square_cleared', 'c2_boss_dead', 'patrol_tag']) flags.add(k);
+    const list = [...flags];
+    const ask = [...Object.keys(chapter.npcs), ...(chapter.id === 1 ? ['D'] : [])];
+    for (let i = 0; i < 600; i++) {
+      w.story.flags = Object.fromEntries(list.map((k) => [k, w.random() < 0.5]));
+      for (const ch of ask) {
+        const node = chapter.entryNode(ch, w);
+        assert.ok(chapter.nodes[node], `'${ch}' opens missing node ${node}`);
+      }
+    }
+    assert.ok(chapter.nodes[chapter.intro(w)]);
+  });
+}
 
 test('lift puzzle has both a costly and a clean solution and starts unsolved', () => {
   assert.equal(flow(newPuzzle()).solved, false);
